@@ -53,15 +53,23 @@ To scroll and click for you, fingerglide has to create a virtual mouse, touchpad
 and keyboard. Many tools give that permission to your whole account, and then
 *any* program you run could click and type in your name. fingerglide does not:
 
-- it works as **an account of its own**, which nobody can log in to. Only that
-  account may read your Magic Mouse and create virtual devices.
+- it works as **an account of its own**, which nobody can log in to. The
+  permission to read your Magic Mouse and to create virtual devices goes to that
+  account, and not to yours.
 - its background service has **no network, no access to your files**, and no
   other rights.
-- the installer needs `sudo` to set this up. Afterwards nothing runs as root.
-  [Read it first](install/install.sh) if you like; it is short.
+- the installer needs `sudo` to set this up. [Read it first](install/install.sh)
+  if you like; it is short. The background service never runs as root, and
+  `sudo fingerglide practice` gives root up before it touches any device.
 
-Other tools may still open that door on your computer. Steam does, for game
-controllers, and fingerglide leaves it alone.
+What you should still know:
+
+- You trust fingerglide itself with a virtual keyboard. It only ever presses
+  Alt, Shift and Tab, but Linux cannot limit it to those.
+- It works for the whole computer: for every account, and on the login and lock
+  screens, where you need your mouse too.
+- Other tools may already have given your account the same permission. Steam
+  does, for game controllers, and fingerglide leaves that alone.
 
 ## Make it yours
 

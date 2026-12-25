@@ -8,6 +8,7 @@ use crate::switcher::Key;
 use libc::{c_int, c_ulong};
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Write};
+use std::mem::{size_of, size_of_val};
 use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
@@ -60,21 +61,37 @@ fn ioctl_ptr<T>(f: &File, req: c_ulong, v: *mut T) -> io::Result<c_int> {
 const VENDORS: [&str; 2] = ["004c", "05ac"];
 const PRODUCTS: [&str; 3] = ["0323", "0269", "030d"];
 
-/// Event node of the first connected Magic Mouse that reports touches.
-pub fn find_mouse() -> Option<PathBuf> {
-    let mut found: Vec<PathBuf> = std::fs::read_dir("/sys/class/input").ok()?.flatten()
+#[derive(Debug, PartialEq)]
+pub enum Found {
+    Nothing,
+    /// A Magic Mouse, but its driver does not report touches.
+    WithoutTouches,
+    /// The event node of the first Magic Mouse that reports touches.
+    Mouse(PathBuf),
+}
+
+pub fn find_mouse() -> Found {
+    find_mouse_in(Path::new("/sys/class/input"))
+}
+
+fn find_mouse_in(inputs: &Path) -> Found {
+    let mut found: Vec<(bool, PathBuf)> = std::fs::read_dir(inputs).into_iter().flatten().flatten()
         .filter(|e| e.file_name().to_string_lossy().starts_with("event"))
-        .filter(|e| {
+        .filter_map(|e| {
             let read = |p: &str| std::fs::read_to_string(e.path().join("device").join(p)).unwrap_or_default().trim().to_string();
             let touch = read("capabilities/abs").split(' ').next()
                 .and_then(|w| u64::from_str_radix(w, 16).ok())
                 .is_some_and(|bits| bits >> ABS_MT_POSITION_X & 1 == 1);
-            touch && VENDORS.contains(&read("id/vendor").as_str()) && PRODUCTS.contains(&read("id/product").as_str())
+            let ours = VENDORS.contains(&read("id/vendor").as_str()) && PRODUCTS.contains(&read("id/product").as_str());
+            ours.then(|| (!touch, Path::new("/dev/input").join(e.file_name())))
         })
-        .map(|e| Path::new("/dev/input").join(e.file_name()))
         .collect();
     found.sort();
-    found.into_iter().next()
+    match found.into_iter().next() {
+        None => Found::Nothing,
+        Some((true, _)) => Found::WithoutTouches,
+        Some((false, path)) => Found::Mouse(path),
+    }
 }
 
 /// Notices devices that come, go or become readable.
@@ -86,7 +103,7 @@ impl Watch {
         unsafe {
             let fd = check(libc::inotify_init1(libc::IN_NONBLOCK | libc::IN_CLOEXEC))?;
             let file = File::from_raw_fd(fd);
-            check(libc::inotify_add_watch(fd, c"/dev/input".as_ptr(), libc::IN_CREATE | libc::IN_ATTRIB))?;
+            check(libc::inotify_add_watch(fd, b"/dev/input\0".as_ptr().cast(), libc::IN_CREATE | libc::IN_ATTRIB))?;
             Ok(Self(file))
         }
     }
@@ -240,7 +257,7 @@ impl Virtual {
         for &(kind, code, value) in events.iter().chain(&[(EV_SYN, SYN_REPORT, 0)]) {
             let e = libc::input_event { time: libc::timeval { tv_sec: 0, tv_usec: 0 }, type_: kind, code, value };
             // SAFETY: `input_event` is plain old data without padding.
-            bytes.extend_from_slice(unsafe { std::slice::from_raw_parts((&raw const e).cast::<u8>(), size) });
+            bytes.extend_from_slice(unsafe { std::slice::from_raw_parts(std::ptr::addr_of!(e).cast::<u8>(), size) });
         }
         self.file.write_all(&bytes)
     }
@@ -367,5 +384,33 @@ impl VirtualTouchpad {
         if slot == 0 {
             ev.extend([(EV_ABS, ABS_X, x), (EV_ABS, ABS_Y, y)]);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn finds_a_magic_mouse_and_notices_when_it_reports_no_touches() {
+        let dir = std::env::temp_dir().join(format!("fingerglide-inputs-{}", std::process::id()));
+        let add = |event: &str, vendor: &str, product: &str, abs: &str| {
+            let device = dir.join(event).join("device");
+            for (file, text) in [("id/vendor", vendor), ("id/product", product), ("capabilities/abs", abs)] {
+                let path = device.join(file);
+                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                std::fs::write(path, format!("{text}\n")).unwrap();
+            }
+        };
+        let mut seen = vec![find_mouse_in(&dir)];
+        add("event3", "046d", "c52b", "673800001000003");
+        seen.push(find_mouse_in(&dir));
+        add("event4", "004c", "0323", "0");
+        seen.push(find_mouse_in(&dir));
+        add("event7", "004c", "0323", "673800001000003");
+        seen.push(find_mouse_in(&dir));
+        std::fs::remove_dir_all(&dir).unwrap();
+        let mouse = Found::Mouse("/dev/input/event7".into());
+        assert_eq!(seen, [Found::Nothing, Found::Nothing, Found::WithoutTouches, mouse]);
     }
 }

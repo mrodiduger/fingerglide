@@ -14,7 +14,7 @@ mod pipeline;
 mod switcher;
 
 use click::Button;
-use device::{find_mouse, Mouse, VirtualKeys, VirtualMouse, VirtualTouchpad, Watch};
+use device::{find_mouse, Found, Mouse, VirtualKeys, VirtualMouse, VirtualTouchpad, Watch};
 use gesture::{Gesture, Why};
 use pipeline::{simulate, Action, Config, Pipeline};
 use hand::{Event, Reader, Report, Time, MS};
@@ -141,8 +141,21 @@ fn explain(path: &Path, e: &io::Error) -> String {
     }
 }
 
+/// For a mouse that is connected, but whose touches Linux does not know.
+fn too_old() -> String {
+    let version = std::fs::read_to_string("/proc/sys/kernel/osrelease").unwrap_or_default();
+    format!(
+        "The Magic Mouse is connected, but Linux does not report its touches. The USB-C model needs Linux 6.16 or newer; this is {}.",
+        version.trim(),
+    )
+}
+
 fn open_mouse() -> Result<Mouse, String> {
-    let path = find_mouse().ok_or("No Magic Mouse with touch data found. Is it switched on and connected over Bluetooth?")?;
+    let path = match find_mouse() {
+        Found::Mouse(path) => path,
+        Found::WithoutTouches => return Err(too_old()),
+        Found::Nothing => return Err("No Magic Mouse found. Is it switched on and connected over Bluetooth?".into()),
+    };
     let mouse = Mouse::open(&path).map_err(|e| explain(&path, &e))?;
     println!("mouse: {}", path.display());
     Ok(mouse)
@@ -165,18 +178,25 @@ fn step_at(steps: &[Step], done: usize) -> Option<(usize, &Step)> {
 /// Waits until the mouse is connected and readable. `None` means stop.
 fn wait_for_mouse() -> Result<Option<Mouse>, String> {
     let mut watch = Watch::new().map_err(|e| format!("/dev/input: {e}"))?;
-    let (mut said, mut denied) = (String::new(), 0);
+    let (mut said, mut tries) = (String::new(), 0);
     while !STOP.load(Ordering::Relaxed) {
         let news = match find_mouse() {
-            None => "waiting for the mouse".into(),
-            Some(path) => match Mouse::open(&path) {
+            Found::Nothing => "waiting for the mouse".into(),
+            // Just connected: its driver may still be on the way.
+            Found::WithoutTouches if tries < 10 => {
+                tries += 1;
+                std::thread::sleep(Duration::from_millis(200));
+                continue;
+            }
+            Found::WithoutTouches => too_old(),
+            Found::Mouse(path) => match Mouse::open(&path) {
                 Ok(mouse) => {
                     println!("mouse: {}", path.display());
                     return Ok(Some(mouse));
                 }
                 // Just connected or just gone: the rest follows in a moment.
-                Err(e) if denied < 10 && (gone(&e) || matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::PermissionDenied)) => {
-                    denied += 1;
+                Err(e) if tries < 10 && (gone(&e) || matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::PermissionDenied)) => {
+                    tries += 1;
                     std::thread::sleep(Duration::from_millis(200));
                     continue;
                 }
@@ -189,7 +209,7 @@ fn wait_for_mouse() -> Result<Option<Mouse>, String> {
             said = news;
         }
         watch.wait(30_000);
-        denied = 0;
+        tries = 0;
     }
     Ok(None)
 }
@@ -283,7 +303,9 @@ fn event_loop(
         pipeline.tick(now(), &mut out);
         for action in out.drain(..) {
             if args.verbose {
-                describe(&action).inspect(|d| println!("{d}"));
+                if let Some(d) = describe(&action) {
+                    println!("{d}");
+                }
             }
             match (action, practice) {
                 (Action::Pointer(dx, dy), _) => pointer.moved(dx, dy)?,

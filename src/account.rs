@@ -3,11 +3,11 @@
 //! the start; when a person starts the program with sudo, it gives up root for
 //! good before it touches any device.
 
-use std::ffi::CStr;
+use std::ffi::CString;
 use std::io;
 
 /// Made by the installer, for this program alone.
-pub const ACCOUNT: &CStr = c"fingerglide";
+const ACCOUNT: &str = "fingerglide";
 
 fn check(r: libc::c_int) -> Result<(), String> {
     if r < 0 { Err(format!("Could not change the account: {}", io::Error::last_os_error())) } else { Ok(()) }
@@ -41,10 +41,11 @@ pub fn give_up_root() -> Result<(), String> {
     if !is_root() {
         return Ok(());
     }
-    // SAFETY: plain system calls. The entry is read before anything else could
+    let name = CString::new(ACCOUNT).map_err(|e| e.to_string())?;
+    // SAFETY: plain system calls; `name` outlives its use. The entry is read before anything else could
     // replace it, and the program has a single thread.
     unsafe {
-        let entry = libc::getpwnam(ACCOUNT.as_ptr());
+        let entry = libc::getpwnam(name.as_ptr());
         if entry.is_null() {
             return Err("The account \"fingerglide\" does not exist. Install fingerglide first, see its README.".into());
         }

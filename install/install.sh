@@ -26,6 +26,10 @@ udevadm control --reload
 udevadm trigger --action=change --subsystem-match=misc --sysname-match=uinput
 udevadm trigger --action=change --subsystem-match=input
 udevadm settle --timeout=10 || true
+# If another tool, such as Steam, has given people access to virtual devices,
+# the device has an access list, and the rule cannot change the group's part of
+# it until the next start. Do it now, and leave the other parts alone.
+if command -v setfacl >/dev/null; then setfacl -m g::rw /dev/uinput; fi
 
 # Replaced as a whole, so that a running one is not disturbed.
 install -D -m 755 target/release/fingerglide /usr/local/bin/fingerglide.new
@@ -36,4 +40,12 @@ install -D -m 644 install/fingerglide.service /etc/systemd/system/fingerglide.se
 systemctl daemon-reload
 systemctl enable fingerglide.service
 systemctl restart fingerglide.service
-echo "fingerglide is running. Move a finger over your mouse!"
+sleep 2
+if systemctl --quiet is-active fingerglide.service; then
+    echo "fingerglide is running. Move a finger over your mouse!"
+else
+    echo "fingerglide is installed but does not work yet. It says:" >&2
+    journalctl --unit fingerglide.service --lines 3 --no-pager --output cat >&2 || true
+    echo "Please restart the computer. If that does not help, open an issue." >&2
+    exit 1
+fi

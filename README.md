@@ -26,9 +26,12 @@ You need:
 
 - a **Magic Mouse connected over Bluetooth**. It is made for the USB-C model;
   older ones should be recognised, but nobody has tried them yet.
-- a Linux desktop with **systemd**, which most have. It was made and tested on
-  Ubuntu 26.04 with GNOME (Wayland) and Linux 7.0.
-- **Rust**, to build it: `sudo apt install cargo`, or see [rustup.rs](https://rustup.rs).
+- **Linux 6.16 or newer** for the USB-C model. Older versions do not know this
+  mouse. `uname -r` shows yours.
+- a desktop with **systemd**, which most have. It was made and tested on Ubuntu
+  26.04 with GNOME (Wayland). Others should work, but have not been tried.
+- **Rust 1.75 or newer**, to build it: `sudo apt install cargo` on Ubuntu 24.04
+  and later, or see [rustup.rs](https://rustup.rs).
 
 fingerglide is young, and so far it has been tuned to one person's hand. If it
 misbehaves for you, that is worth [an issue](https://github.com/mrodiduger/fingerglide/issues).
@@ -87,6 +90,8 @@ systemctl status fingerglide
 ```
 
 - *"waiting for the mouse"*: the mouse is off, or not connected over Bluetooth.
+- *"Linux does not report its touches"*: your Linux is too old for this mouse, see
+  [above](#will-it-work-for-me).
 - *"No permission to read the mouse"* or *"Could not create a virtual device"*:
   restart the computer once, so that the permissions take effect.
 

@@ -11,9 +11,6 @@ const RIGHT_FROM_MM: f64 = 7.6;
 /// Fingers further out hold the mouse. Of 29 recorded scrolls that began out
 /// here none was a real one; of 274 further in, 125 went on for over 8 mm.
 const EDGE_MM: f64 = 21.0;
-/// A fingertip that presses is flattened to 7 or 8 mm. One that only rests
-/// stayed below 6.5 mm.
-const PRESSING_MM: f64 = 6.8;
 /// Contacts this far behind the foremost one are the thumb or the palm.
 const HAND_MM: f64 = 15.0;
 
@@ -41,10 +38,6 @@ impl Finger {
 
     pub fn at_the_edge(&self) -> bool {
         self.x.abs() >= EDGE_MM
-    }
-
-    pub fn presses(&self) -> bool {
-        self.length >= PRESSING_MM
     }
 }
 

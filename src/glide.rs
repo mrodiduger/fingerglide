@@ -12,7 +12,7 @@ pub struct Config {
     pub speed: f64,
     /// Finger movement that starts a scroll, in mm.
     pub threshold: f64,
-    /// Whether left and right together make a middle click.
+    /// Whether three fingers make a middle click.
     pub middle_click: bool,
 }
 
@@ -47,17 +47,16 @@ impl Glide {
         if r.moved != (0, 0) {
             out.push(Action::Pointer(r.moved.0, r.moved.1));
         }
-        self.clicks.report(r, |b, down| out.push(Action::Button(b, down)));
+        out.extend(self.clicks.report(r).map(|(b, down)| Action::Button(b, down)));
         self.scrolls.report(r, |s| to_pad(&mut self.pad, s, out));
     }
 
     /// Next instant at which `tick` has something to do.
     pub fn deadline(&self) -> Option<Time> {
-        [self.clicks.deadline(), self.scrolls.deadline(), self.pad.deadline()].into_iter().flatten().min()
+        self.scrolls.deadline().into_iter().chain(self.pad.deadline()).min()
     }
 
     pub fn tick(&mut self, t: Time, out: &mut Vec<Action>) {
-        self.clicks.tick(t, |b, down| out.push(Action::Button(b, down)));
         self.scrolls.tick(t, |s| to_pad(&mut self.pad, s, out));
         self.pad.tick(t, |o| out.push(Action::Pad(o)));
     }

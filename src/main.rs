@@ -36,7 +36,7 @@ glidemouse: touchpad-style scrolling and clicks for the Magic Mouse (prototype)
 Options:
   --speed N          scroll distance per finger distance (default 0.7)
   --threshold N      mm a finger must move to start scrolling (default 1.2)
-  --middle-click W   on (default): left and right together; or never
+  --middle-click W   on (default): click with three fingers; or never
   --verbose          run only: print scrolls and clicks
   --record FILE      run only: save mouse and finger movement for replay";
 
@@ -44,8 +44,8 @@ Options:
 const PRACTICE: [(usize, Button, &str); 4] = [
     (10, Button::Left, "Click 10 times with the left finger. Rest the right one on the mouse as you usually do."),
     (10, Button::Left, "Double-click 5 times, quickly."),
-    (10, Button::Middle, "Press left and right together, 10 times."),
-    (10, Button::Right, "Right-click 10 times, the way you usually do."),
+    (10, Button::Middle, "Click 10 times with three fingers on the mouse."),
+    (10, Button::Right, "Right-click 10 times: lift the left finger, click with the right one."),
 ];
 
 static STOP: AtomicBool = AtomicBool::new(false);

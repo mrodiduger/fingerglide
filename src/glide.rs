@@ -300,18 +300,53 @@ mod tests {
     }
 
     #[test]
-    fn a_click_ends_the_scroll_and_nothing_scrolls_until_it_is_over() {
+    fn a_click_ends_the_scroll_and_nothing_scrolls_during_it() {
         let mut b = Bench::new();
         b.drag((0.0, 0.0), (0.0, 10.0), 10);
         let clicked = b.t;
         for i in 0..20 {
-            b.report(&[(1, 0.0, 10.0 + f64::from(i))], true); // dragging a window
+            b.report(&[(1, 0.0, 10.0 + f64::from(i))], true);
             b.t += REPORT;
         }
         b.frame(&[(1, 0.0, 29.0)]);
         let r = b.lift();
         assert_eq!(r.scrolls(), 1);
         assert!(!r.0.iter().any(|&(t, o)| t >= clicked && matches!(o, Out::Move { .. })));
+    }
+
+    #[test]
+    fn holding_the_button_to_select_text_can_scroll() {
+        // One finger holds the button, that finger or the other one scrolls.
+        for other in [false, true] {
+            let mut b = Bench::new();
+            let mut at = |y: f64, clicked, n| for i in 0..n {
+                let y = y + if y > 0.0 { f64::from(i) } else { 0.0 };
+                let fingers = if other { [(1, -12.0, 0.0), (2, 10.0, y)] } else { [(1, -12.0, y), (2, 10.0, 0.0)] };
+                b.report(&fingers, clicked);
+                b.t += REPORT;
+            };
+            at(0.0, false, 5);
+            at(0.0, true, 8); // double-click ...
+            at(0.0, false, 8);
+            at(0.0, true, 40); // ... and hold
+            at(1.0, true, 25);
+            at(26.0, false, 1);
+            let r = b.lift();
+            assert_eq!(r.scrolls(), 1);
+            assert!(r.distance().1 > 20.0, "{:?}", r.distance());
+        }
+    }
+
+    #[test]
+    fn a_double_click_can_be_followed_by_a_scroll_at_once() {
+        let mut b = Bench::new();
+        for i in 0..32 {
+            b.report(&[(1, -12.0, 0.0)], i / 8 % 2 == 1);
+            b.t += REPORT;
+        }
+        b.drag((-12.0, 0.0), (0.0, 20.0), 20);
+        let r = b.lift();
+        assert!(r.scrolls() == 1 && r.distance().1 > 17.0, "{:?}", r.distance());
     }
 
     #[test]

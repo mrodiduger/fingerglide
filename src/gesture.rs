@@ -2,6 +2,7 @@
 //!
 //! A finger that moves, and does more than drift, scrolls. Fingers at the edge
 //! hold the mouse and never start a scroll, and nothing scrolls during a click.
+//! A button held longer is no click but selects or drags; that can scroll.
 //! A scroll stays up and down or sideways once its movement as a whole is that
 //! straight, and moves freely until then. It ends when the finger lifts, comes
 //! to rest or clicks.
@@ -19,6 +20,9 @@ const FORGET_S: f64 = 0.5;
 /// A finger that stays within `STILL_MM` this long has come to rest.
 const REST: Time = 400 * MS;
 const STILL_MM: f64 = 0.3;
+/// A button held longer than this is not a click: 393 of 398 recorded clicks
+/// were shorter. In the other five no finger strayed by even 1 mm.
+const CLICK: Time = 250 * MS;
 /// This many times more movement along one axis keeps the scroll on it.
 const AXIS_RATIO: f64 = 2.0;
 /// Fingers that start within this time of each other move together. With a
@@ -120,6 +124,8 @@ pub struct Gestures {
     axis: Option<Axis>,
     total: (f64, f64),
     swipe: Swipe,
+    /// When the button went down, while it is.
+    pressed: Option<Time>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -131,11 +137,13 @@ enum Swipe {
 
 impl Gestures {
     pub fn new(threshold: f64, swipes: bool) -> Self {
-        Self { threshold, swipes, tracks: Vec::new(), axis: None, total: (0.0, 0.0), swipe: Swipe::None }
+        Self { threshold, swipes, tracks: Vec::new(), axis: None, total: (0.0, 0.0), swipe: Swipe::None, pressed: None }
     }
 
     pub fn report(&mut self, r: &Report, mut out: impl FnMut(Gesture)) {
         let t = r.time;
+        self.pressed = r.clicked.then(|| self.pressed.unwrap_or(t));
+        let clicking = self.pressed.is_some_and(|p| t < p + CLICK);
         self.tracks.retain(|k| r.fingers.iter().any(|f| f.id == k.id));
         let (mut sum, mut n) = ((0.0, 0.0), 0.0);
         for f in &r.fingers {
@@ -147,7 +155,7 @@ impl Gestures {
             let step = (at.0 - k.at.0, at.1 - k.at.1);
             let dt = t.saturating_sub(k.seen) as f64 / 1e6;
             (k.at, k.seen) = (at, t);
-            if r.clicked {
+            if clicking {
                 k.rest();
                 continue;
             }
@@ -168,7 +176,7 @@ impl Gestures {
             } else if k.off.is_none() {
                 k.off = Some((k.from, t));
             }
-            let waits = self.swipes && self.axis.is_none() && r.fingertips().count() > 1
+            let waits = self.swipes && !r.clicked && self.axis.is_none() && r.fingertips().count() > 1
                 && k.sideways().is_some_and(|(_, off)| t < off + TOGETHER);
             if k.off.is_some() && !f.at_the_edge() && !waits {
                 (k.role, k.from, k.since) = (Role::Scrolls, at, t);
@@ -205,13 +213,13 @@ impl Gestures {
                 out(Gesture::Swipe { right });
             }
         }
-        self.end_if_idle(if r.clicked { Why::Clicked } else { Why::Lifted }, &mut out);
+        self.end_if_idle(if clicking { Why::Clicked } else { Why::Lifted }, &mut out);
         self.tick(t, out);
     }
 
     /// Whether two fingertips have just set off sideways together.
     fn set_off_together(&self, r: &Report) -> bool {
-        if !self.swipes || self.swipe != Swipe::None {
+        if !self.swipes || r.clicked || self.swipe != Swipe::None {
             return false;
         }
         let moving: Vec<(f64, Time)> = self.tracks.iter()

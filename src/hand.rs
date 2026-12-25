@@ -16,6 +16,9 @@ const HAND_MM: f64 = 15.0;
 const X_PER_MM: f64 = (1258 + 1100) as f64 / 51.52;
 const Y_PER_MM: f64 = (2047 + 1589) as f64 / 90.56;
 const LENGTH_PER_MM: f64 = 100.0;
+/// The mouse sends positions as signed 12-bit numbers. Nothing real is beyond
+/// them, and a made-up recording must not scroll for hours with one jump.
+const FARTHEST: i32 = 2047;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Finger {
@@ -104,8 +107,8 @@ impl Reader {
         match (e.kind, e.code) {
             (EV_ABS, ABS_MT_SLOT) => self.slot = (e.value.max(0) as usize).min(SLOTS - 1),
             (EV_ABS, ABS_MT_TRACKING_ID) => self.slots[self.slot][0] = e.value,
-            (EV_ABS, ABS_MT_POSITION_X) => self.slots[self.slot][1] = e.value,
-            (EV_ABS, ABS_MT_POSITION_Y) => self.slots[self.slot][2] = e.value,
+            (EV_ABS, ABS_MT_POSITION_X) => self.slots[self.slot][1] = e.value.clamp(-FARTHEST, FARTHEST),
+            (EV_ABS, ABS_MT_POSITION_Y) => self.slots[self.slot][2] = e.value.clamp(-FARTHEST, FARTHEST),
             (EV_ABS, ABS_MT_TOUCH_MAJOR) => self.slots[self.slot][3] = e.value,
             (EV_REL, REL_X) => self.moved.0 = self.moved.0.saturating_add(e.value),
             (EV_REL, REL_Y) => self.moved.1 = self.moved.1.saturating_add(e.value),

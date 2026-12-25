@@ -414,9 +414,26 @@ fn parse_event(line: &str) -> Option<Event> {
     words.next().is_none().then_some(event)
 }
 
+/// Hours of recording; ten minutes take about one of these megabytes.
+const LARGEST_RECORDING: u64 = 64 << 20;
+
 fn replay_file(args: &Args) -> Result<(), String> {
     let path = args.file.as_ref().ok_or("replay needs a FILE")?;
-    replay(args, &std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?)
+    replay(args, &read_recording(path, LARGEST_RECORDING)?)
+}
+
+fn read_recording(path: &str, largest: u64) -> Result<String, String> {
+    let failed = |e: io::Error| format!("{path}: {e}");
+    // Before opening it: a pipe would wait for somebody to write.
+    if !std::fs::metadata(path).map_err(failed)?.is_file() {
+        return Err(format!("{path} is not a file"));
+    }
+    let mut text = String::new();
+    let size = File::open(path).and_then(|f| f.take(largest + 1).read_to_string(&mut text)).map_err(failed)?;
+    if size as u64 > largest {
+        return Err(format!("{path} is too large for a recording"));
+    }
+    Ok(text)
 }
 
 fn replay(args: &Args, text: &str) -> Result<(), String> {
@@ -523,6 +540,43 @@ mod tests {
         let text = format!("1 2 0 {0}\n1 2 0 {0}\n1 3 57 1\n1 0 0 0\n{last} 3 53 {0}\n{last} 1 272 1\n{last} 0 0 0\n", i32::MAX);
         let (reports, _) = parse_recording(&text).unwrap();
         simulate(&reports, &Config::default(), |_, _| {});
+    }
+
+    #[test]
+    fn an_impossible_jump_does_not_scroll_for_hours() {
+        // Every finger starts a scroll in the middle and then jumps away.
+        let mut text = String::new();
+        for i in 1..=50 {
+            let t = i * 100_000;
+            text += &format!("{t} 3 57 {i}\n{t} 3 48 700\n{t} 3 54 0\n{t} 3 53 0\n{t} 0 0 0\n");
+            for (after, x) in [(11_000, 300), (22_000, i32::MAX)] {
+                text += &format!("{} 3 53 {x}\n{0} 0 0 0\n", t + after);
+            }
+            text += &format!("{} 3 57 -1\n{0} 0 0 0\n", t + 33_000);
+        }
+        let (reports, _) = parse_recording(&text).unwrap();
+        let (mut moves, mut scrolls) = (0, 0);
+        let cfg = Config { speed: 5.0, ..Config::default() };
+        simulate(&reports, &cfg, |_, a| match a {
+            Action::Pad(Out::Move { .. }) => moves += 1,
+            Action::Pad(Out::Down) => scrolls += 1,
+            _ => {}
+        });
+        assert!(scrolls > 0 && moves < 50 * reports.len(), "{scrolls} scrolls, {moves} movements");
+    }
+
+    #[test]
+    fn replay_reads_only_files_of_a_sensible_size() {
+        let path = std::env::temp_dir().join(format!("fingerglide-size-{}.rec", std::process::id()));
+        let path = path.to_str().unwrap();
+        std::fs::write(path, "1 0 0 0\n").unwrap();
+        let (fits, too_large) = (read_recording(path, 8), read_recording(path, 7));
+        std::fs::remove_file(path).unwrap();
+        assert_eq!(fits.unwrap(), "1 0 0 0\n");
+        assert!(too_large.is_err_and(|e| e.contains("too large")));
+        for other in ["/dev/zero", "/tmp"] {
+            assert!(read_recording(other, 8).is_err_and(|e| e.contains("not a file")), "{other}");
+        }
     }
 
     #[test]

@@ -52,8 +52,13 @@ jobs:
           sudo -u fingerglide sh -c ': >> /dev/uinput'
           getfacl -p /dev/uinput
           journalctl -u fingerglide --no-pager -o cat | grep -q "waiting for the mouse"
+      - name: The installer notices when virtual devices are not allowed
+        run: |
+          sudo sed -i 's|^DeviceAllow=/dev/uinput.*||' install/fingerglide.service
+          if sudo ./install/install.sh; then exit 1; fi
+          git checkout install && sudo ./install/install.sh
       - name: Uninstall, and leave nothing behind
         run: |
           sudo sh /usr/local/share/fingerglide/uninstall.sh
-          ! getent passwd fingerglide
+          if getent passwd fingerglide; then exit 1; fi
           test -z "$(sudo find /etc /usr/local -name '*fingerglide*')"

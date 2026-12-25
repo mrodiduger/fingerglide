@@ -164,8 +164,12 @@ fn open_mouse() -> Result<Mouse, String> {
 /// What the desktop sees instead of the mouse.
 type Devices = (VirtualMouse, VirtualTouchpad, VirtualKeys);
 
+fn no_virtual(e: io::Error) -> String {
+    format!("Could not create a virtual device through /dev/uinput: {e}")
+}
+
 fn virtual_devices() -> Result<Devices, String> {
-    let e = |e: io::Error| format!("Could not create a virtual device through /dev/uinput: {e}");
+    let e = no_virtual;
     Ok((VirtualMouse::new().map_err(e)?, VirtualTouchpad::new().map_err(e)?, VirtualKeys::new().map_err(e)?))
 }
 
@@ -241,6 +245,8 @@ fn run(args: &Args, practice: Option<&[Step]>, record: Option<File>) -> Result<(
         // SAFETY: the handler only stores to an atomic. A signal always ends poll().
         unsafe { libc::signal(s, on_signal as extern "C" fn(libc::c_int) as libc::sighandler_t) };
     }
+    // Say so now rather than when a mouse connects, maybe much later.
+    device::try_virtual().map_err(no_virtual)?;
     while let Some(mut mouse) = wait_for_mouse()? {
         let result = work(args, practice, &mut mouse, &mut record);
         if let Some(r) = &mut record {

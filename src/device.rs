@@ -228,6 +228,11 @@ struct Virtual {
     file: File,
 }
 
+/// Whether virtual devices can be created at all.
+pub fn try_virtual() -> io::Result<()> {
+    Virtual::new().map(|_| ())
+}
+
 impl Virtual {
     fn new() -> io::Result<Self> {
         let file = OpenOptions::new().write(true).custom_flags(libc::O_NONBLOCK).open("/dev/uinput")?;

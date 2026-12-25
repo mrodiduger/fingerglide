@@ -4,6 +4,7 @@
 use crate::click::Button;
 use crate::hand::*;
 use crate::pad::{Out, PRIMER_MM};
+use crate::switcher::Key;
 use libc::{c_int, c_ulong};
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Write};
@@ -12,6 +13,9 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
 const SYN_DROPPED: u16 = 3;
+const KEY_TAB: u16 = 15;
+const KEY_LEFTSHIFT: u16 = 42;
+const KEY_LEFTALT: u16 = 56;
 const ABS_X: u16 = 0x00;
 const ABS_Y: u16 = 0x01;
 const BTN_TOOL_FINGER: u16 = 0x145;
@@ -264,6 +268,28 @@ impl VirtualMouse {
             Button::Left => BTN_LEFT,
             Button::Middle => BTN_MIDDLE,
             Button::Right => BTN_RIGHT,
+        };
+        self.0.send(&[(EV_KEY, code, down.into())])
+    }
+}
+
+/// Presses the keys that switch windows. If this program ends, the kernel
+/// releases them.
+pub struct VirtualKeys(Virtual);
+
+impl VirtualKeys {
+    pub fn new() -> io::Result<Self> {
+        let v = Virtual::new()?;
+        v.allow(UI_SET_KEYBIT, EV_KEY, &[KEY_LEFTALT, KEY_LEFTSHIFT, KEY_TAB])?;
+        v.create("Glidemouse Keys", [BUS_BLUETOOTH, 0x1209, 0x0003])?;
+        Ok(Self(v))
+    }
+
+    pub fn send(&mut self, key: Key, down: bool) -> io::Result<()> {
+        let code = match key {
+            Key::Alt => KEY_LEFTALT,
+            Key::Shift => KEY_LEFTSHIFT,
+            Key::Tab => KEY_TAB,
         };
         self.0.send(&[(EV_KEY, code, down.into())])
     }

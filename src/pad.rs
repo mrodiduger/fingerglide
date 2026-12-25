@@ -8,7 +8,7 @@
 //!   spaced evenly rather than sent as it arrives.
 
 use crate::hand::{Time, MS};
-use crate::scroll::{Scroll, Why};
+use crate::gesture::{Gesture, Why};
 
 /// Spacing of virtual touchpad frames.
 const FRAME: Time = 7 * MS;
@@ -52,9 +52,9 @@ impl Pad {
         Self { speed, state: State::Up, pending: (0.0, 0.0), ending: false, last_out: 0, last_step: 0.0 }
     }
 
-    pub fn scroll(&mut self, s: &Scroll) {
-        match *s {
-            Scroll::Start { towards: (x, y) } => {
+    pub fn gesture(&mut self, g: &Gesture) {
+        match *g {
+            Gesture::Start { towards: (x, y) } => {
                 self.ending = false;
                 // Otherwise the previous scroll is still draining: carry on.
                 if self.state == State::Up {
@@ -62,15 +62,16 @@ impl Pad {
                     self.state = State::Landing(x * k, y * k);
                 }
             }
-            Scroll::By(dx, dy) => {
+            Gesture::By(dx, dy) => {
                 self.pending = (self.pending.0 + dx * self.speed, self.pending.1 + dy * self.speed);
             }
-            Scroll::End(why) => {
+            Gesture::End(why) => {
                 self.ending = self.state != State::Up;
-                if why == Why::Clicked {
+                if matches!(why, Why::Clicked | Why::Swiped) {
                     self.pending = (0.0, 0.0);
                 }
             }
+            Gesture::SwipeBegins | Gesture::Swipe { .. } | Gesture::SwipeOver => {}
         }
     }
 

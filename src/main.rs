@@ -1,21 +1,23 @@
 //! Touchpad-style scrolling and clicks for the Magic Mouse on Linux.
 //!
 //!     events -> hand -> click  ----------> virtual mouse
-//!                   \-> scroll -> pad ---> virtual touchpad
+//!                   \-> gesture -> pad -------> virtual touchpad
+//!                           \-> switcher ---> virtual keyboard
 
 mod click;
 mod device;
+mod gesture;
 mod glide;
 mod hand;
 mod pad;
-mod scroll;
+mod switcher;
 
 use click::Button;
-use device::{find_mouse, Mouse, VirtualMouse, VirtualTouchpad, Watch};
+use device::{find_mouse, Mouse, VirtualKeys, VirtualMouse, VirtualTouchpad, Watch};
+use gesture::{Gesture, Why};
 use glide::{simulate, Action, Config, Glide};
 use hand::{Event, Reader, Report, Time, MS};
 use pad::Out;
-use scroll::{Scroll, Why};
 use std::fs::File;
 use std::io::{self, BufWriter, Write};
 use std::path::Path;
@@ -39,6 +41,8 @@ Options:
   --speed N          scroll distance per finger distance (default 0.7)
   --threshold N      mm a finger must move to start scrolling (default 1.2)
   --middle-click W   on (default): click with three fingers; or never
+  --swipe W          windows (default): two fingers sideways switch windows;
+                     or never
   --swipes           practice only: ask for swipes and scrolls, not clicks
   --verbose          run only: print scrolls and clicks
   --record FILE      run only: save mouse and finger movement for replay";
@@ -105,6 +109,11 @@ fn parse(args: &[String]) -> Result<Args, String> {
                 "never" => false,
                 v => return Err(format!("{arg}: expected on or never, got {v}")),
             },
+            "--swipe" => a.cfg.swipes = match value()?.as_str() {
+                "windows" => true,
+                "never" => false,
+                v => return Err(format!("{arg}: expected windows or never, got {v}")),
+            },
             "--swipes" => a.swipes = true,
             "--verbose" => a.verbose = true,
             "--record" => a.record = Some(value()?.clone()),
@@ -137,9 +146,12 @@ fn open_mouse() -> Result<Mouse, String> {
     Ok(mouse)
 }
 
-fn virtual_devices() -> Result<(VirtualMouse, VirtualTouchpad), String> {
+/// What the desktop sees instead of the mouse.
+type Devices = (VirtualMouse, VirtualTouchpad, VirtualKeys);
+
+fn virtual_devices() -> Result<Devices, String> {
     let e = |e: io::Error| format!("Could not create a virtual device through /dev/uinput: {e}");
-    Ok((VirtualMouse::new().map_err(e)?, VirtualTouchpad::new().map_err(e)?))
+    Ok((VirtualMouse::new().map_err(e)?, VirtualTouchpad::new().map_err(e)?, VirtualKeys::new().map_err(e)?))
 }
 
 /// The step that begins after so many clicks, if one does.
@@ -228,7 +240,7 @@ fn work(args: &Args, practice: Option<&[Step]>, mouse: &mut Mouse, record: &mut 
 }
 
 fn event_loop(
-    args: &Args, practice: Option<&[Step]>, mouse: &mut Mouse, (mut pointer, mut pad): (VirtualMouse, VirtualTouchpad),
+    args: &Args, practice: Option<&[Step]>, mouse: &mut Mouse, (mut pointer, mut pad, mut keys): Devices,
     record: &mut Option<BufWriter<File>>,
 ) -> io::Result<()> {
     let mut glide = Glide::new(&args.cfg);
@@ -261,6 +273,7 @@ fn event_loop(
                 (Action::Pointer(dx, dy), _) => pointer.moved(dx, dy)?,
                 (Action::Pad(o), None) => pad.send(o)?,
                 (Action::Button(b, down), None) => pointer.button(b, down)?,
+                (Action::Key(k, down), None) => keys.send(k, down)?,
                 (Action::Button(_, true), Some(_)) => {
                     done += 1;
                     print!(" {done}");
@@ -272,7 +285,7 @@ fn event_loop(
                     }
                     begin(steps, done, record)?;
                 }
-                (Action::Pad(_) | Action::Note(_), _) => {}
+                (Action::Pad(_) | Action::Key(..) | Action::Note(_), _) => {}
             }
         }
 
@@ -303,13 +316,15 @@ fn begin(steps: &[Step], done: usize, record: &mut Option<BufWriter<File>>) -> i
 fn describe(a: &Action) -> Option<String> {
     Some(match a {
         Action::Button(b, true) => format!("click   {}", format!("{b:?}").to_lowercase()),
-        Action::Note(Scroll::Start { towards: (_, 0.0) }) => "scroll  sideways".into(),
-        Action::Note(Scroll::Start { towards: (0.0, _) }) => "scroll  up and down".into(),
-        Action::Note(Scroll::Start { .. }) => "scroll  freely".into(),
-        Action::Note(Scroll::End(why)) => match why {
+        Action::Note(Gesture::Start { towards: (_, 0.0) }) => "scroll  sideways".into(),
+        Action::Note(Gesture::Start { towards: (0.0, _) }) => "scroll  up and down".into(),
+        Action::Note(Gesture::Start { .. }) => "scroll  freely".into(),
+        Action::Note(Gesture::Swipe { right }) => format!("swipe   {}", if *right { "right" } else { "left" }),
+        Action::Note(Gesture::End(why)) => match why {
             Why::Lifted => "stop    finger lifted",
             Why::Rested => "stop    finger resting",
             Why::Clicked => "stop    click",
+            Why::Swiped => "stop    swipe",
         }.into(),
         _ => return None,
     })

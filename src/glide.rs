@@ -2,9 +2,10 @@
 //! live mouse, recordings and tests all take this same path.
 
 use crate::click::{Button, Clicks};
+use crate::gesture::{Gesture, Gestures};
 use crate::hand::{Report, Time};
 use crate::pad::{Out, Pad};
-use crate::scroll::{Scroll, Scrolls};
+use crate::switcher::{Key, Switcher};
 
 #[derive(Debug, Clone)]
 pub struct Config {
@@ -14,11 +15,13 @@ pub struct Config {
     pub threshold: f64,
     /// Whether three fingers make a middle click.
     pub middle_click: bool,
+    /// Whether swipes switch windows.
+    pub swipes: bool,
 }
 
 impl Default for Config {
     fn default() -> Self {
-        Self { speed: 0.7, threshold: 1.2, middle_click: true }
+        Self { speed: 0.7, threshold: 1.2, middle_click: true, swipes: true }
     }
 }
 
@@ -28,44 +31,54 @@ pub enum Action {
     Pointer(i32, i32),
     Button(Button, bool),
     Pad(Out),
-    /// A scroll began or ended; for people to read.
-    Note(Scroll),
+    Key(Key, bool),
+    /// A scroll or swipe; for people to read.
+    Note(Gesture),
 }
 
 pub struct Glide {
     clicks: Clicks,
-    scrolls: Scrolls,
+    gestures: Gestures,
     pad: Pad,
+    switcher: Switcher,
 }
 
 impl Glide {
     pub fn new(cfg: &Config) -> Self {
-        Self { clicks: Clicks::new(cfg.middle_click), scrolls: Scrolls::new(cfg.threshold), pad: Pad::new(cfg.speed) }
+        Self { clicks: Clicks::new(cfg.middle_click), gestures: Gestures::new(cfg.threshold, cfg.swipes), pad: Pad::new(cfg.speed), switcher: Switcher::default() }
     }
 
     pub fn report(&mut self, r: &Report, out: &mut Vec<Action>) {
         if r.moved != (0, 0) {
             out.push(Action::Pointer(r.moved.0, r.moved.1));
         }
+        if r.clicked {
+            // Not with Alt still down.
+            self.switcher.close(|k, down| out.push(Action::Key(k, down)));
+        }
         out.extend(self.clicks.report(r).map(|(b, down)| Action::Button(b, down)));
-        self.scrolls.report(r, |s| to_pad(&mut self.pad, s, out));
+        let Self { gestures, pad, switcher, .. } = self;
+        gestures.report(r, |g| pass_on(g, r.time, pad, switcher, out));
     }
 
     /// Next instant at which `tick` has something to do.
     pub fn deadline(&self) -> Option<Time> {
-        self.scrolls.deadline().into_iter().chain(self.pad.deadline()).min()
+        [self.gestures.deadline(), self.pad.deadline(), self.switcher.deadline()].into_iter().flatten().min()
     }
 
     pub fn tick(&mut self, t: Time, out: &mut Vec<Action>) {
-        self.scrolls.tick(t, |s| to_pad(&mut self.pad, s, out));
-        self.pad.tick(t, |o| out.push(Action::Pad(o)));
+        let Self { gestures, pad, switcher, .. } = self;
+        gestures.tick(t, |g| pass_on(g, t, pad, switcher, out));
+        pad.tick(t, |o| out.push(Action::Pad(o)));
+        switcher.tick(t, |k, down| out.push(Action::Key(k, down)));
     }
 }
 
-fn to_pad(pad: &mut Pad, s: Scroll, out: &mut Vec<Action>) {
-    pad.scroll(&s);
-    if !matches!(s, Scroll::By(..)) {
-        out.push(Action::Note(s));
+fn pass_on(g: Gesture, t: Time, pad: &mut Pad, switcher: &mut Switcher, out: &mut Vec<Action>) {
+    pad.gesture(&g);
+    switcher.gesture(&g, t, |k, down| out.push(Action::Key(k, down)));
+    if !matches!(g, Gesture::By(..) | Gesture::SwipeBegins | Gesture::SwipeOver) {
+        out.push(Action::Note(g));
     }
 }
 
@@ -337,6 +350,73 @@ mod tests {
         let r = b.lift();
         assert_eq!(r.scrolls(), 1);
         assert!(r.moves().len() > 150 && r.moves().iter().skip(1).all(|m| m.1 < 0.25), "{:?}", r.moves());
+    }
+
+    /// Two resting fingers; both or only the first one go `by` mm sideways.
+    fn sideways(b: &mut Bench, by: f64, both: bool) {
+        for i in 0..=25 {
+            let x = by * f64::from(i) / 25.0;
+            // The second finger starts a little later and goes half as far.
+            let second = if both { by.signum() * (x.abs() - 2.0).max(0.0) / 2.0 } else { 0.0 };
+            b.frame(&[(1, x, -20.0), (2, 24.0 + second, -20.0)]);
+        }
+        b.frame(&[]);
+    }
+
+    /// Everything that is not the pointer: keys as letters, down in capitals.
+    fn keys(b: Bench) -> (String, usize) {
+        let (mut keys, mut scrolls) = (String::new(), 0);
+        simulate(&b.reports, &b.cfg, |_, a| match a {
+            Action::Key(k, down) => {
+                let c = match k { Key::Alt => 'a', Key::Shift => 's', Key::Tab => 't' };
+                keys.push(if down { c.to_ascii_uppercase() } else { c });
+            }
+            Action::Button(_, down) => keys.push(if down { '(' } else { ')' }),
+            Action::Pad(Out::Down) => scrolls += 1,
+            _ => {}
+        });
+        (keys, scrolls)
+    }
+
+    #[test]
+    fn two_fingers_sideways_switch_windows_and_do_not_scroll() {
+        for (by, expected) in [(20.0, "ATta"), (-20.0, "ASTtsa")] {
+            let mut b = Bench::new();
+            sideways(&mut b, by, true);
+            assert_eq!(keys(b), (expected.into(), 0));
+        }
+        // One finger scrolls; a short movement of both does nothing.
+        for (by, both, scrolls) in [(20.0, false, 1), (7.0, true, 0)] {
+            let mut b = Bench::new();
+            sideways(&mut b, by, both);
+            assert_eq!(keys(b), (String::new(), scrolls));
+        }
+        let mut b = Bench::new();
+        b.cfg.swipes = false;
+        sideways(&mut b, 20.0, true);
+        assert_eq!(keys(b), (String::new(), 1), "turned off");
+    }
+
+    #[test]
+    fn quick_swipes_go_through_the_windows_and_slow_ones_start_again() {
+        for (pause, expected) in [(300, "ATtTtSTtsa"), (1000, "ATtaATtaASTtsa")] {
+            let mut b = Bench::new();
+            for by in [20.0, 20.0, -20.0] {
+                sideways(&mut b, by, true);
+                b.t += pause * MS;
+            }
+            assert_eq!(keys(b).0, expected);
+        }
+    }
+
+    #[test]
+    fn a_click_chooses_the_window_first() {
+        let mut b = Bench::new();
+        sideways(&mut b, 20.0, true);
+        b.report(&[(1, 0.0, -20.0)], true);
+        b.t += REPORT;
+        b.frame(&[]);
+        assert_eq!(keys(b).0, "ATta()", "Alt is up before the click");
     }
 
     #[test]

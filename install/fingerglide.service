@@ -4,7 +4,7 @@ PartOf=graphical-session.target
 After=graphical-session.target
 
 [Service]
-ExecStart=%h/.local/bin/glidemouse run
+ExecStart=%h/.local/bin/fingerglide run
 Restart=on-failure
 RestartSec=5
 NoNewPrivileges=yes

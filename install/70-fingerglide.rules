@@ -1,4 +1,4 @@
 # Lets the person sitting at this computer read their Magic Mouse and create
-# virtual input devices, which is all glidemouse needs to work without root.
+# virtual input devices, which is all fingerglide needs to work without root.
 SUBSYSTEM=="input", KERNEL=="event*", ATTRS{id/vendor}=="004c|05ac", ATTRS{id/product}=="0323|0269|030d", TAG+="uaccess"
 SUBSYSTEM=="misc", KERNEL=="uinput", TAG+="uaccess", OPTIONS+="static_node=uinput"

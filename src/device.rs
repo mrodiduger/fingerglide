@@ -255,7 +255,7 @@ impl VirtualMouse {
         let buttons: Vec<u16> = (BTN_LEFT..BTN_LEFT + 5).collect();
         v.allow(UI_SET_KEYBIT, EV_KEY, &buttons)?;
         v.allow(UI_SET_RELBIT, EV_REL, &[REL_X, REL_Y])?;
-        v.create("Glidemouse Pointer", [BUS_BLUETOOTH, 0x1209, 0x0001])?;
+        v.create("Fingerglide Pointer", [BUS_BLUETOOTH, 0x1209, 0x0001])?;
         Ok(Self(v))
     }
 
@@ -281,7 +281,7 @@ impl VirtualKeys {
     pub fn new() -> io::Result<Self> {
         let v = Virtual::new()?;
         v.allow(UI_SET_KEYBIT, EV_KEY, &[KEY_LEFTALT, KEY_LEFTSHIFT, KEY_TAB])?;
-        v.create("Glidemouse Keys", [BUS_BLUETOOTH, 0x1209, 0x0003])?;
+        v.create("Fingerglide Keys", [BUS_BLUETOOTH, 0x1209, 0x0003])?;
         Ok(Self(v))
     }
 
@@ -325,7 +325,7 @@ impl VirtualTouchpad {
         ] {
             ioctl_ptr(&v.file, UI_ABS_SETUP, &mut UinputAbsSetup { code, info })?;
         }
-        v.create("Glidemouse Touchpad", [BUS_BLUETOOTH, 0x1209, 0x0002])?;
+        v.create("Fingerglide Touchpad", [BUS_BLUETOOTH, 0x1209, 0x0002])?;
         Ok(Self { dev: v, pos: (0.0, 0.0), next_id: 0 })
     }
 

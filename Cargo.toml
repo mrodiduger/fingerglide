@@ -1,8 +1,11 @@
 [package]
-name = "glidemouse"
-version = "0.0.1"
+name = "fingerglide"
+version = "0.1.0"
 edition = "2021"
-description = "Prototype: touchpad-style scrolling for the Magic Mouse on Linux"
+description = "Touchpad-style scrolling, clicks and window switching for the Magic Mouse on Linux"
+license = "MIT"
+repository = "https://github.com/mrodiduger/fingerglide"
+readme = "README.md"
 publish = false
 
 [dependencies]

@@ -7,15 +7,15 @@
 mod click;
 mod device;
 mod gesture;
-mod glide;
 mod hand;
 mod pad;
+mod pipeline;
 mod switcher;
 
 use click::Button;
 use device::{find_mouse, Mouse, VirtualKeys, VirtualMouse, VirtualTouchpad, Watch};
 use gesture::{Gesture, Why};
-use glide::{simulate, Action, Config, Glide};
+use pipeline::{simulate, Action, Config, Pipeline};
 use hand::{Event, Reader, Report, Time, MS};
 use pad::Out;
 use std::fs::File;
@@ -26,16 +26,16 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 const HELP: &str = "\
-glidemouse: touchpad-style scrolling and clicks for the Magic Mouse (prototype)
+fingerglide: touchpad-style scrolling and clicks for the Magic Mouse
 
-  glidemouse run [options]            work until Ctrl+C; waits for the mouse
+  fingerglide run [options]            work until Ctrl+C; waits for the mouse
                                       whenever it is not connected
-  glidemouse practice FILE [options]  record clicks you are asked for and count
+  fingerglide practice FILE [options]  record clicks you are asked for and count
                                       how many are understood; meanwhile the
                                       mouse only moves the pointer
-  glidemouse replay FILE [options]    show what a recording would do; touches
+  fingerglide replay FILE [options]    show what a recording would do; touches
                                       nothing
-  glidemouse check                    test access to the devices
+  fingerglide check                    test access to the devices
 
 Options:
   --speed N          scroll distance per finger distance (default 0.7)
@@ -232,7 +232,7 @@ fn work(args: &Args, practice: Option<&[Step]>, mouse: &mut Mouse, record: &mut 
         std::thread::sleep(Duration::from_millis(20));
     }
     mouse.grab().map_err(|e| match e.raw_os_error() {
-        Some(libc::EBUSY) => io::Error::other("Another program is using the mouse. If glidemouse runs in the background, stop it with:\n\n  systemctl --user stop glidemouse\n"),
+        Some(libc::EBUSY) => io::Error::other("Another program is using the mouse. If fingerglide runs in the background, stop it with:\n\n  systemctl --user stop fingerglide\n"),
         _ => e,
     })?;
     println!("running{}", if args.verbose || practice.is_some() { ", Ctrl+C to stop" } else { "" });
@@ -243,7 +243,7 @@ fn event_loop(
     args: &Args, practice: Option<&[Step]>, mouse: &mut Mouse, (mut pointer, mut pad, mut keys): Devices,
     record: &mut Option<BufWriter<File>>,
 ) -> io::Result<()> {
-    let mut glide = Glide::new(&args.cfg);
+    let mut pipeline = Pipeline::new(&args.cfg);
     let mut reader = Reader::default();
     let mut out = Vec::new();
     let mut done = 0;
@@ -261,10 +261,10 @@ fn event_loop(
                 writeln!(r, "{} {} {} {}", e.time, e.kind, e.code, e.value)?;
             }
             if let Some(report) = reader.feed(&e) {
-                glide.report(&report, &mut out);
+                pipeline.report(&report, &mut out);
             }
         }
-        glide.tick(now(), &mut out);
+        pipeline.tick(now(), &mut out);
         for action in out.drain(..) {
             if args.verbose {
                 describe(&action).inspect(|d| println!("{d}"));
@@ -289,7 +289,7 @@ fn event_loop(
             }
         }
 
-        let timeout = glide.deadline().map_or(1000, |d| d.saturating_sub(now()).div_ceil(MS).min(1000)) as libc::c_int;
+        let timeout = pipeline.deadline().map_or(1000, |d| d.saturating_sub(now()).div_ceil(MS).min(1000)) as libc::c_int;
         let mut p = libc::pollfd { fd: mouse.fd(), events: libc::POLLIN, revents: 0 };
         // SAFETY: one valid pollfd.
         if unsafe { libc::poll(&mut p, 1, timeout) } > 0 {

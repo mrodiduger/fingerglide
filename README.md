@@ -1,4 +1,4 @@
-# glidemouse (working title)
+# fingerglide (working title)
 
 Prototype. Turns finger movement on a Magic Mouse into real touchpad scrolling
 on Linux, using every step the mouse reports instead of the coarse wheel steps
@@ -11,7 +11,7 @@ swipes are not built yet.
 
     cargo build --release
     sudo setfacl -m u:${USER}:r /dev/input/eventN    # `run` prints the right line
-    ./target/release/glidemouse run --verbose
+    ./target/release/fingerglide run --verbose
 
 Ctrl+C stops it and the mouse is back to normal. Nothing is installed, and the
 read permission is gone as soon as the mouse reconnects.

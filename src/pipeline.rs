@@ -36,14 +36,14 @@ pub enum Action {
     Note(Gesture),
 }
 
-pub struct Glide {
+pub struct Pipeline {
     clicks: Clicks,
     gestures: Gestures,
     pad: Pad,
     switcher: Switcher,
 }
 
-impl Glide {
+impl Pipeline {
     pub fn new(cfg: &Config) -> Self {
         Self { clicks: Clicks::new(cfg.middle_click), gestures: Gestures::new(cfg.threshold, cfg.swipes), pad: Pad::new(cfg.speed), switcher: Switcher::default() }
     }
@@ -82,20 +82,20 @@ fn pass_on(g: Gesture, t: Time, pad: &mut Pad, switcher: &mut Switcher, out: &mu
     }
 }
 
-/// Runs reports through `Glide` with the timing of the live event loop.
+/// Runs reports through `Pipeline` with the timing of the live event loop.
 pub fn simulate(reports: &[Report], cfg: &Config, mut each: impl FnMut(Time, Action)) {
-    let mut glide = Glide::new(cfg);
+    let mut pipeline = Pipeline::new(cfg);
     let mut out = Vec::new();
     let mut rest = reports.iter().peekable();
     let Some(mut t) = rest.peek().map(|r| r.time) else { return };
     loop {
         while let Some(r) = rest.next_if(|r| r.time <= t) {
-            glide.report(r, &mut out);
+            pipeline.report(r, &mut out);
         }
-        glide.tick(t, &mut out);
+        pipeline.tick(t, &mut out);
         out.drain(..).for_each(|a| each(t, a));
         let next = rest.peek().map(|r| r.time);
-        let Some(at) = [glide.deadline(), next].into_iter().flatten().min() else { return };
+        let Some(at) = [pipeline.deadline(), next].into_iter().flatten().min() else { return };
         t = at.max(t + 1);
     }
 }

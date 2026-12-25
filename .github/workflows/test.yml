@@ -1,0 +1,59 @@
+name: test
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+
+jobs:
+  # With the Rust that each system comes with.
+  build:
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - image: ubuntu:24.04
+            prepare: apt-get update && apt-get install -y cargo git
+          - image: debian:13
+            prepare: apt-get update && apt-get install -y cargo git
+          - image: fedora:latest
+            prepare: dnf install -y cargo git
+          - image: archlinux:latest
+            prepare: pacman -Syu --noconfirm rust git
+    name: build on ${{ matrix.image }}
+    container: ${{ matrix.image }}
+    steps:
+      - run: ${{ matrix.prepare }}
+      - uses: actions/checkout@v4
+      - run: cargo --version && cargo test --locked && cargo build --release --locked
+
+  # There is no mouse, so it can only wait for one.
+  install:
+    name: install and uninstall on Ubuntu 24.04
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build with Ubuntu's own Rust
+        run: |
+          sudo apt-get update && sudo apt-get install -y cargo acl
+          /usr/bin/cargo --version
+          PATH=/usr/bin:/bin /usr/bin/cargo build --release --locked
+      - name: Give people access to virtual devices, like Steam does
+        run: |
+          sudo modprobe uinput || { sudo apt-get install -y "linux-modules-extra-$(uname -r)" && sudo modprobe uinput; }
+          sudo setfacl -m "u:$USER:rw" /dev/uinput
+      - name: Install
+        run: sudo ./install/install.sh
+      - name: It works as its own account, and may create virtual devices
+        run: |
+          systemctl is-active fingerglide
+          test "$(ps -o user= -C fingerglide)" = fingerg+ || test "$(ps -o user:20= -C fingerglide | tr -d ' ')" = fingerglide
+          sudo -u fingerglide sh -c ': >> /dev/uinput'
+          getfacl -p /dev/uinput
+          journalctl -u fingerglide --no-pager -o cat | grep -q "waiting for the mouse"
+      - name: Uninstall, and leave nothing behind
+        run: |
+          sudo sh /usr/local/share/fingerglide/uninstall.sh
+          ! getent passwd fingerglide
+          test -z "$(sudo find /etc /usr/local -name '*fingerglide*')"

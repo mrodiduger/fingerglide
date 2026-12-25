@@ -11,7 +11,7 @@ mod pad;
 mod scroll;
 
 use click::Button;
-use device::{find_mouse, Mouse, VirtualMouse, VirtualTouchpad};
+use device::{find_mouse, Mouse, VirtualMouse, VirtualTouchpad, Watch};
 use glide::{simulate, Action, Config, Glide};
 use hand::{Event, Reader, Report, Time, MS};
 use pad::Out;
@@ -26,9 +26,11 @@ use std::time::Duration;
 const HELP: &str = "\
 glidemouse: touchpad-style scrolling and clicks for the Magic Mouse (prototype)
 
-  glidemouse run [options]            work until Ctrl+C
+  glidemouse run [options]            work until Ctrl+C; waits for the mouse
+                                      whenever it is not connected
   glidemouse practice FILE [options]  record clicks you are asked for and count
-                                      how many are understood; clicks do nothing
+                                      how many are understood; meanwhile the
+                                      mouse only moves the pointer
   glidemouse replay FILE [options]    show what a recording would do; touches
                                       nothing
   glidemouse check                    test access to the devices
@@ -37,15 +39,39 @@ Options:
   --speed N          scroll distance per finger distance (default 0.7)
   --threshold N      mm a finger must move to start scrolling (default 1.2)
   --middle-click W   on (default): click with three fingers; or never
+  --swipes           practice only: ask for swipes and scrolls, not clicks
   --verbose          run only: print scrolls and clicks
   --record FILE      run only: save mouse and finger movement for replay";
 
-/// What `practice` asks for: how many clicks, which button they are, and how.
-const PRACTICE: [(usize, Button, &str); 4] = [
-    (10, Button::Left, "Click 10 times with the left finger. Rest the right one on the mouse as you usually do."),
-    (10, Button::Left, "Double-click 5 times, quickly."),
-    (10, Button::Middle, "Click 10 times with three fingers on the mouse."),
-    (10, Button::Right, "Right-click 10 times: lift the left finger, click with the right one."),
+/// One thing `practice` asks for. It is over after so many clicks.
+struct Step {
+    clicks: usize,
+    /// The button these clicks are meant to be, if they are what is practised.
+    meant: Option<Button>,
+    how: &'static str,
+}
+
+const fn clicks(clicks: usize, button: Button, how: &'static str) -> Step {
+    Step { clicks, meant: Some(button), how }
+}
+
+const fn gesture(how: &'static str) -> Step {
+    Step { clicks: 1, meant: None, how }
+}
+
+const CLICKS: [Step; 4] = [
+    clicks(10, Button::Left, "Click 10 times with the left finger. Rest the right one on the mouse as you usually do."),
+    clicks(10, Button::Left, "Double-click 5 times, quickly."),
+    clicks(10, Button::Middle, "Click 10 times with three fingers on the mouse."),
+    clicks(10, Button::Right, "Right-click 10 times: raise the left finger a little, click with the right one."),
+];
+
+const SWIPES: [Step; 5] = [
+    gesture("Swipe LEFT with two fingers, 10 times, with a short pause after each. Then click once."),
+    gesture("Swipe RIGHT with two fingers, 10 times, with a short pause after each. Then click once."),
+    gesture("Scroll up and down about 10 times, the way you usually do. Then click once."),
+    gesture("Scroll sideways 10 times with ONE finger while the other one rests. Then click once."),
+    gesture("Rest your fingers and move the mouse around for about 10 seconds. Then click once."),
 ];
 
 static STOP: AtomicBool = AtomicBool::new(false);
@@ -57,6 +83,7 @@ extern "C" fn on_signal(_: libc::c_int) {
 #[derive(Default)]
 struct Args {
     cfg: Config,
+    swipes: bool,
     verbose: bool,
     record: Option<String>,
     file: Option<String>,
@@ -78,6 +105,7 @@ fn parse(args: &[String]) -> Result<Args, String> {
                 "never" => false,
                 v => return Err(format!("{arg}: expected on or never, got {v}")),
             },
+            "--swipes" => a.swipes = true,
             "--verbose" => a.verbose = true,
             "--record" => a.record = Some(value()?.clone()),
             s if s.starts_with("--") => return Err(format!("unknown option {s}")),
@@ -114,14 +142,49 @@ fn virtual_devices() -> Result<(VirtualMouse, VirtualTouchpad), String> {
     Ok((VirtualMouse::new().map_err(e)?, VirtualTouchpad::new().map_err(e)?))
 }
 
-/// The buttons `practice` asks for, click by click.
-fn asked() -> Vec<Button> {
-    PRACTICE.iter().flat_map(|&(n, button, _)| vec![button; n]).collect()
+/// The step that begins after so many clicks, if one does.
+fn step_at(steps: &[Step], done: usize) -> Option<(usize, &Step)> {
+    let start = |i: usize| steps[..i].iter().map(|s| s.clicks).sum::<usize>();
+    (0..steps.len()).find(|&i| start(i) == done).map(|i| (i, &steps[i]))
 }
 
-fn run(args: &Args, practice: bool) -> Result<(), String> {
-    let mut mouse = open_mouse()?;
-    let devices = virtual_devices()?;
+/// Waits until the mouse is connected and readable. `None` means stop.
+fn wait_for_mouse() -> Result<Option<Mouse>, String> {
+    let mut watch = Watch::new().map_err(|e| format!("/dev/input: {e}"))?;
+    let (mut said, mut denied) = (String::new(), 0);
+    while !STOP.load(Ordering::Relaxed) {
+        let news = match find_mouse() {
+            None => "waiting for the mouse".into(),
+            Some(path) => match Mouse::open(&path) {
+                Ok(mouse) => {
+                    println!("mouse: {}", path.display());
+                    return Ok(Some(mouse));
+                }
+                // Just connected or just gone: the rest follows in a moment.
+                Err(e) if denied < 10 && (gone(&e) || matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::PermissionDenied)) => {
+                    denied += 1;
+                    std::thread::sleep(Duration::from_millis(200));
+                    continue;
+                }
+                Err(e) if e.kind() == io::ErrorKind::PermissionDenied => explain(&path, &e),
+                Err(e) => return Err(explain(&path, &e)),
+            },
+        };
+        if said != news {
+            println!("{news}");
+            said = news;
+        }
+        watch.wait(30_000);
+        denied = 0;
+    }
+    Ok(None)
+}
+
+fn gone(e: &io::Error) -> bool {
+    e.raw_os_error() == Some(libc::ENODEV)
+}
+
+fn run(args: &Args, practice: Option<&[Step]>) -> Result<(), String> {
     let mut record = match &args.record {
         Some(p) => Some(BufWriter::new(File::create(p).map_err(|e| format!("{p}: {e}"))?)),
         None => None,
@@ -130,40 +193,50 @@ fn run(args: &Args, practice: bool) -> Result<(), String> {
         // SAFETY: the handler only stores to an atomic. A signal always ends poll().
         unsafe { libc::signal(s, on_signal as extern "C" fn(libc::c_int) as libc::sighandler_t) };
     }
+    while let Some(mut mouse) = wait_for_mouse()? {
+        let result = work(args, practice, &mut mouse, &mut record);
+        if let Some(r) = &mut record {
+            r.flush().map_err(|e| format!("recording: {e}"))?;
+        }
+        match result {
+            Err(e) if gone(&e) && practice.is_none() => println!("the mouse disconnected"),
+            Err(e) if gone(&e) => return Err("The mouse disconnected.".into()),
+            Err(e) => return Err(e.to_string()),
+            Ok(()) => break,
+        }
+    }
+    println!("\nstopped, the mouse is back to normal");
+    Ok(())
+}
+
+/// Takes over the mouse until it is gone, the program is stopped or the
+/// practice is done.
+fn work(args: &Args, practice: Option<&[Step]>, mouse: &mut Mouse, record: &mut Option<BufWriter<File>>) -> io::Result<()> {
+    let devices = virtual_devices().map_err(io::Error::other)?;
     // Give the desktop a moment to pick up the new devices, and never take
     // the mouse away in the middle of a click.
     std::thread::sleep(Duration::from_millis(500));
-    while reports(&mouse.state(0).map_err(|e| e.to_string())?).iter().any(|r| r.clicked) && !STOP.load(Ordering::Relaxed) {
+    while reports(&mouse.state(0)?).iter().any(|r| r.clicked) && !STOP.load(Ordering::Relaxed) {
         std::thread::sleep(Duration::from_millis(20));
     }
-    mouse.grab().map_err(|e| format!("Could not take over the mouse ({e}). Is another Magic Mouse tool running?"))?;
-    println!("running, Ctrl+C to stop");
-
-    let result = event_loop(args, practice, &mut mouse, devices, &mut record);
-    if let Some(r) = &mut record {
-        r.flush().map_err(|e| format!("recording: {e}"))?;
-    }
-    match result {
-        Err(e) if e.raw_os_error() == Some(libc::ENODEV) => Err("The mouse disconnected. Reconnect it, allow access again and restart.".into()),
-        Err(e) => Err(e.to_string()),
-        Ok(()) => {
-            println!("\nstopped, the mouse is back to normal");
-            Ok(())
-        }
-    }
+    mouse.grab().map_err(|e| match e.raw_os_error() {
+        Some(libc::EBUSY) => io::Error::other("Another program is using the mouse. If glidemouse runs in the background, stop it with:\n\n  systemctl --user stop glidemouse\n"),
+        _ => e,
+    })?;
+    println!("running{}", if args.verbose || practice.is_some() { ", Ctrl+C to stop" } else { "" });
+    event_loop(args, practice, mouse, devices, record)
 }
 
 fn event_loop(
-    args: &Args, practice: bool, mouse: &mut Mouse, (mut pointer, mut pad): (VirtualMouse, VirtualTouchpad),
+    args: &Args, practice: Option<&[Step]>, mouse: &mut Mouse, (mut pointer, mut pad): (VirtualMouse, VirtualTouchpad),
     record: &mut Option<BufWriter<File>>,
 ) -> io::Result<()> {
     let mut glide = Glide::new(&args.cfg);
     let mut reader = Reader::default();
     let mut out = Vec::new();
-    let (asked, mut done) = (asked(), 0);
-    if let (true, Some(r)) = (practice, record.as_mut()) {
-        writeln!(r, "{MEANT} {}", asked.iter().map(|b| format!("{b:?}")).collect::<Vec<_>>().join(" "))?;
-        println!("\n{}", PRACTICE[0].2);
+    let mut done = 0;
+    if let Some(steps) = practice {
+        begin(steps, done, record)?;
     }
     // Discard what arrived before the grab, then start from the current state.
     let mut events = Vec::new();
@@ -184,28 +257,22 @@ fn event_loop(
             if args.verbose {
                 describe(&action).inspect(|d| println!("{d}"));
             }
-            match action {
-                Action::Pointer(dx, dy) => pointer.moved(dx, dy)?,
-                Action::Pad(o) => pad.send(o)?,
-                Action::Button(b, down) if !practice => pointer.button(b, down)?,
-                Action::Button(_, false) => {
+            match (action, practice) {
+                (Action::Pointer(dx, dy), _) => pointer.moved(dx, dy)?,
+                (Action::Pad(o), None) => pad.send(o)?,
+                (Action::Button(b, down), None) => pointer.button(b, down)?,
+                (Action::Button(_, true), Some(_)) => {
                     done += 1;
-                    if done >= asked.len() {
-                        return Ok(());
-                    }
-                    let mut start = 0;
-                    for (n, _, how) in PRACTICE {
-                        if done == start && done > 0 {
-                            println!("\n\n{how}");
-                        }
-                        start += n;
-                    }
-                }
-                Action::Button(..) => {
-                    print!(" {}", done + 1);
+                    print!(" {done}");
                     io::stdout().flush()?;
                 }
-                Action::Note(_) => {}
+                (Action::Button(_, false), Some(steps)) => {
+                    if done == steps.iter().map(|s| s.clicks).sum() {
+                        return Ok(());
+                    }
+                    begin(steps, done, record)?;
+                }
+                (Action::Pad(_) | Action::Note(_), _) => {}
             }
         }
 
@@ -214,6 +281,19 @@ fn event_loop(
         // SAFETY: one valid pollfd.
         if unsafe { libc::poll(&mut p, 1, timeout) } > 0 {
             mouse.read(&mut events)?;
+        }
+    }
+    Ok(())
+}
+
+/// Asks for the step that begins now, if one does, and notes it down.
+fn begin(steps: &[Step], done: usize, record: &mut Option<BufWriter<File>>) -> io::Result<()> {
+    let Some((i, step)) = step_at(steps, done) else { return Ok(()) };
+    println!("\n\n{} of {}: {}", i + 1, steps.len(), step.how);
+    if let Some(r) = record {
+        writeln!(r, "# step {}", i + 1)?;
+        if let Some(button) = step.meant {
+            writeln!(r, "{MEANT}{}", format!(" {button:?}").repeat(step.clicks))?;
         }
     }
     Ok(())
@@ -249,6 +329,8 @@ fn parse_recording(text: &str) -> Result<(Vec<Report>, Vec<String>), String> {
     for (i, line) in text.lines().enumerate() {
         if let Some(buttons) = line.strip_prefix(MEANT) {
             meant.extend(buttons.split_whitespace().map(String::from));
+        }
+        if line.starts_with('#') {
             continue;
         }
         let v: Vec<i64> = line.split_whitespace().filter_map(|w| w.parse().ok()).collect();
@@ -294,7 +376,12 @@ fn replay(args: &Args, file: Option<&String>) -> Result<(), String> {
 fn practice(mut args: Args) -> Result<(), String> {
     let file = args.file.take().ok_or("practice needs a FILE")?;
     args.record = Some(file.clone());
-    run(&args, true)?;
+    if args.swipes {
+        run(&args, Some(&SWIPES))?;
+        println!("saved in {file}");
+        return Ok(());
+    }
+    run(&args, Some(&CLICKS))?;
     replay(&args, Some(&file))
 }
 
@@ -314,7 +401,7 @@ fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let rest = args.get(1..).unwrap_or(&[]);
     let result = match args.first().map(String::as_str) {
-        Some("run") => parse(rest).and_then(|a| run(&a, false)),
+        Some("run") => parse(rest).and_then(|a| run(&a, None)),
         Some("practice") => parse(rest).and_then(practice),
         Some("replay") => parse(rest).and_then(|a| replay(&a, a.file.as_ref())),
         Some("check") => check(),
@@ -355,8 +442,9 @@ mod tests {
     }
 
     #[test]
-    fn practice_starts_with_its_own_list() {
-        assert_eq!(asked().len(), PRACTICE.iter().map(|p| p.0).sum());
-        assert_eq!((asked()[0], asked()[39]), (Button::Left, Button::Right));
+    fn practice_steps_begin_when_the_one_before_is_done() {
+        let begins = |steps: &[Step]| (0..50).filter(|&done| step_at(steps, done).is_some()).collect::<Vec<_>>();
+        assert_eq!(begins(&CLICKS), [0, 10, 20, 30]);
+        assert_eq!(begins(&SWIPES), [0, 1, 2, 3, 4]);
     }
 }

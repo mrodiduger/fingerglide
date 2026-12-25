@@ -7,7 +7,7 @@ use crate::pad::{Out, PRIMER_MM};
 use libc::{c_int, c_ulong};
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Write};
-use std::os::fd::AsRawFd;
+use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
@@ -71,6 +71,29 @@ pub fn find_mouse() -> Option<PathBuf> {
         .collect();
     found.sort();
     found.into_iter().next()
+}
+
+/// Notices devices that come, go or become readable.
+pub struct Watch(File);
+
+impl Watch {
+    pub fn new() -> io::Result<Self> {
+        // SAFETY: plain system calls; the new descriptor is owned by `File`.
+        unsafe {
+            let fd = check(libc::inotify_init1(libc::IN_NONBLOCK | libc::IN_CLOEXEC))?;
+            let file = File::from_raw_fd(fd);
+            check(libc::inotify_add_watch(fd, c"/dev/input".as_ptr(), libc::IN_CREATE | libc::IN_ATTRIB))?;
+            Ok(Self(file))
+        }
+    }
+
+    /// Returns after a change, a signal, or `ms` milliseconds at the latest.
+    pub fn wait(&mut self, ms: c_int) {
+        let mut p = libc::pollfd { fd: self.0.as_raw_fd(), events: libc::POLLIN, revents: 0 };
+        // SAFETY: one valid pollfd.
+        unsafe { libc::poll(&mut p, 1, ms) };
+        while self.0.read(&mut [0; 4096]).is_ok_and(|n| n > 0) {}
+    }
 }
 
 pub struct Mouse {

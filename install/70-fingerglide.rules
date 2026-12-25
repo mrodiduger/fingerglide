@@ -1,5 +1,4 @@
-# For fingerglide. The person sitting at this computer, and so every program
-# they run, may read their Magic Mouse:
-SUBSYSTEM=="input", KERNEL=="event*", ATTRS{id/vendor}=="004c|05ac", ATTRS{id/product}=="0323|0269|030d", TAG+="uaccess"
-# and may create virtual input devices, that is, move the pointer, click and type:
-SUBSYSTEM=="misc", KERNEL=="uinput", TAG+="uaccess", OPTIONS+="static_node=uinput"
+# For fingerglide. Only the group "fingerglide", which has no other members, may
+# read the Magic Mouse and create virtual input devices.
+SUBSYSTEM=="input", KERNEL=="event*", ATTRS{id/vendor}=="004c|05ac", ATTRS{id/product}=="0323|0269|030d", GROUP="fingerglide", MODE="0640"
+SUBSYSTEM=="misc", KERNEL=="uinput", GROUP="fingerglide", MODE="0660", OPTIONS+="static_node=uinput"

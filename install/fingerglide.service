@@ -1,25 +1,53 @@
 [Unit]
 Description=Touchpad-style scrolling and clicks for the Magic Mouse
-PartOf=graphical-session.target
-After=graphical-session.target
+Documentation=https://github.com/mrodiduger/fingerglide
 
 [Service]
-ExecStart=%h/.local/bin/fingerglide run
+EnvironmentFile=-/etc/fingerglide.conf
+ExecStart=/usr/local/bin/fingerglide run $OPTIONS
 Restart=on-failure
 RestartSec=5
-# It needs the mouse and virtual devices, and nothing else: no network, no new
-# privileges, no unusual system calls.
+
+# An account of its own, without any other rights.
+User=fingerglide
+Group=fingerglide
+CapabilityBoundingSet=
 NoNewPrivileges=yes
 UMask=0077
+
+# Of all devices only these: input devices, of which its group may read the
+# Magic Mouse alone, and the one that creates virtual devices.
+DevicePolicy=closed
+DeviceAllow=char-input r
+DeviceAllow=/dev/uinput rw
+
+# No network, no files of anybody, no view of other programs.
+PrivateNetwork=yes
 RestrictAddressFamilies=none
+IPAddressDeny=any
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ProtectProc=invisible
+ProcSubset=pid
+
+# Nothing unusual.
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
 SystemCallArchitectures=native
 SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
 SystemCallErrorNumber=EPERM
 MemoryDenyWriteExecute=yes
 LockPersonality=yes
 RestrictRealtime=yes
 RestrictSUIDSGID=yes
 RestrictNamespaces=yes
+RemoveIPC=yes
 
 [Install]
-WantedBy=graphical-session.target
+WantedBy=multi-user.target

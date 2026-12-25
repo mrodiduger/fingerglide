@@ -1,32 +1,39 @@
 #!/bin/sh
-# Installs fingerglide for the current user and starts it, now and at login.
-# The one step that needs root is printed at the end, not run.
+# Installs fingerglide for this computer and starts it, now and at every start.
+# Build it first, without sudo:  cargo build --release --locked
 set -eu
 cd "$(dirname "$0")/.."
-if ! command -v cargo >/dev/null; then
-    echo "Rust is needed to build fingerglide: sudo apt install cargo, or see https://rustup.rs" >&2
+if [ "$(id -u)" -ne 0 ]; then
+    echo "Please run this with sudo: sudo ./install/install.sh" >&2
     exit 1
 fi
-cargo build --release --locked
-share="$HOME/.local/share/fingerglide"
-install -D -m 755 target/release/fingerglide "$HOME/.local/bin/fingerglide"
-install -D -m 644 install/fingerglide.service "$HOME/.config/systemd/user/fingerglide.service"
-install -D -m 755 install/uninstall.sh "$share/uninstall.sh"
-systemctl --user daemon-reload
-systemctl --user enable fingerglide.service
-systemctl --user restart fingerglide.service
-rule=/etc/udev/rules.d/70-fingerglide.rules
-if ! cmp -s install/70-fingerglide.rules "$rule"; then
-    # The text itself, not a file: what you read is what root installs.
-    printf '\nOne last step, once. Read this rule, then paste it into the terminal:\n\n'
-    printf "sudo tee %s >/dev/null <<'END'\n" "$rule"
-    cat install/70-fingerglide.rules
-    printf 'END\n\n'
-    if [ -w /dev/uinput ]; then
-        echo 'Then switch the mouse off and on.'
-    else
-        echo 'Then restart the computer.'
-    fi
-else
-    echo 'fingerglide is running.'
+if [ ! -x target/release/fingerglide ]; then
+    echo "Build it first, without sudo: cargo build --release --locked" >&2
+    exit 1
 fi
+modprobe uinput 2>/dev/null || true
+owner=$(stat -c %G /dev/uinput 2>/dev/null || echo root)
+if [ "$owner" != root ] && [ "$owner" != fingerglide ]; then
+    echo "Another program already manages virtual devices, through the group \"$owner\"." >&2
+    echo "Installing fingerglide would take them away from it, so nothing was changed." >&2
+    exit 1
+fi
+
+install -D -m 644 install/fingerglide.sysusers /usr/local/lib/sysusers.d/fingerglide.conf
+systemd-sysusers /usr/local/lib/sysusers.d/fingerglide.conf
+install -D -m 644 install/70-fingerglide.rules /etc/udev/rules.d/70-fingerglide.rules
+udevadm control --reload
+udevadm trigger --action=change --subsystem-match=misc --sysname-match=uinput
+udevadm trigger --action=change --subsystem-match=input
+udevadm settle --timeout=10 || true
+
+# Replaced as a whole, so that a running one is not disturbed.
+install -D -m 755 target/release/fingerglide /usr/local/bin/fingerglide.new
+mv /usr/local/bin/fingerglide.new /usr/local/bin/fingerglide
+install -D -m 755 install/uninstall.sh /usr/local/share/fingerglide/uninstall.sh
+[ -e /etc/fingerglide.conf ] || install -m 644 install/fingerglide.conf /etc/fingerglide.conf
+install -D -m 644 install/fingerglide.service /etc/systemd/system/fingerglide.service
+systemctl daemon-reload
+systemctl enable fingerglide.service
+systemctl restart fingerglide.service
+echo "fingerglide is running. Move a finger over your mouse!"

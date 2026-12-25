@@ -29,12 +29,25 @@ ends, the kernel gives the mouse back.
 A new problem should be solved by a better fact or a better number, measured on
 recordings, not by a special case.
 
+## Permissions
+
+Creating virtual devices means being able to type and click for everybody, so
+only the account `fingerglide` may do it. Three things have to stay true:
+
+- The program file belongs to root. If people could change it, so could any
+  program they run.
+- The service takes no input except from the mouse and its settings file.
+- Started with sudo, the program first creates the recording, as the person who
+  typed sudo, and then becomes `fingerglide` for good. Everything else, and all
+  reading of the mouse, happens after that.
+
 ## Measuring
 
-    fingerglide practice mine.rec             # asks for 40 clicks, counts those understood
-    fingerglide practice --swipes swipes.rec  # records swipes and scrolls
-    fingerglide run --verbose --record x.rec  # records normal use
-    fingerglide replay mine.rec               # what the current code makes of a recording
+    sudo systemctl stop fingerglide                # only one program can use the mouse
+    sudo fingerglide practice mine.rec             # asks for 40 clicks, counts those understood
+    sudo fingerglide practice --swipes swipes.rec  # records swipes and scrolls
+    sudo fingerglide run --verbose --record x.rec  # records normal use
+    fingerglide replay mine.rec                    # what the current code makes of a recording
 
 Change the code, replay the same recordings, and compare. Git ignores `*.rec`
 files, because they come from somebody's hand.
@@ -47,7 +60,8 @@ files, because they come from somebody's hand.
 - `pad.rs`: makes scrolls acceptable to libinput (checked against 1.31.1)
 - `switcher.rs`: turns swipes into Alt+Tab
 - `pipeline.rs`: joins them; the live mouse, recordings and tests all run this
-- `device.rs`: the only part that talks to the kernel
+- `device.rs`: the only part that talks to devices
+- `account.rs`: gives up root
 - `main.rs`: the command line
 
 Run the tests with `cargo test`. They need neither a mouse nor root.

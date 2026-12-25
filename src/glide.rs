@@ -115,7 +115,7 @@ mod tests {
 
         fn report(&mut self, fingers: &[(i32, f64, f64)], clicked: bool) {
             let fingers = fingers.iter().map(|&(id, x, y)| Finger { id, x, y, length: 5.0 }).collect();
-            self.reports.push(Report { time: self.t, moved: (0, 0), clicked, fingers });
+            self.reports.push(Report { time: self.t, clicked, fingers, ..Report::default() });
         }
 
         /// Finger 1 moves from `from` by `by` in `n` reports.

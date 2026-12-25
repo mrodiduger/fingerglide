@@ -1,15 +1,16 @@
-//! Which button a click is: the fingers on the mouse decide.
+//! Which button a click is.
 //!
-//! | On the mouse                    | Button |
-//! |---------------------------------|--------|
-//! | left finger, or left and right  | left   |
-//! | right finger only               | right  |
-//! | three fingers                   | middle |
+//! | Click                                         | Button |
+//! |-----------------------------------------------|--------|
+//! | with three fingers on the mouse               | middle |
+//! | that mouse and driver take for a right click  | right  |
+//! | any other                                     | left   |
 //!
-//! The mouse has one switch and cannot feel which finger pressed it. Neither
-//! the size of a contact nor its growth tells: with both fingers on the mouse,
-//! left, right and middle clicks looked alike. What it does know for certain
-//! is which fingers are there, so nothing else is used.
+//! The mouse has one switch and cannot feel which finger pressed it. Its own
+//! guess of a right click was right whenever it was made; it is not made while
+//! the left finger rests firmly. The driver's middle button is ignored: it
+//! means any finger near the centre. The size of a contact and its growth
+//! were tried and do not tell the buttons apart.
 
 use crate::hand::Report;
 
@@ -49,11 +50,9 @@ impl Clicks {
     }
 
     fn button(&self, r: &Report) -> Button {
-        let right = r.fingertips().filter(|f| f.on_the_right()).count();
-        let all = r.fingertips().count();
-        if self.middle && all >= 3 {
+        if self.middle && r.fingertips().count() >= 3 {
             Button::Middle
-        } else if right > 0 && right == all {
+        } else if r.right {
             Button::Right
         } else {
             Button::Left
@@ -72,40 +71,42 @@ mod tests {
     const CENTRE: Spot = (5.0, -30.0, 7.0);
     const RIGHT: Spot = (24.3, -25.4, 7.2);
 
-    fn report(clicked: bool, spots: &[Spot]) -> Report {
+    fn report(clicked: bool, right: bool, spots: &[Spot]) -> Report {
         let fingers = (1..).zip(spots).map(|(id, &(x, y, length))| Finger { id, x, y, length }).collect();
-        Report { clicked, fingers, ..Report::default() }
+        Report { clicked, right, fingers, ..Report::default() }
     }
 
-    fn click(middle: bool, spots: &[Spot]) -> Button {
+    fn click(middle: bool, right: bool, spots: &[Spot]) -> Button {
         let mut c = Clicks::new(middle);
-        assert_eq!(c.report(&report(false, spots)), None);
-        let (button, down) = c.report(&report(true, spots)).expect("no delay");
+        assert_eq!(c.report(&report(false, false, spots)), None);
+        let (button, down) = c.report(&report(true, right, spots)).expect("no delay");
         assert!(down);
-        // Fingers may come and go: one click is one button.
-        for other in [&[RIGHT][..], &[LEFT, CENTRE, RIGHT], &[]] {
-            assert_eq!(c.report(&report(true, other)), None);
+        // Whatever changes meanwhile: one click is one button.
+        for (right, other) in [(true, &[RIGHT][..]), (false, &[LEFT, CENTRE, RIGHT]), (false, &[])] {
+            assert_eq!(c.report(&report(true, right, other)), None);
         }
-        assert_eq!(c.report(&report(false, &[])), Some((button, false)));
+        assert_eq!(c.report(&report(false, false, &[])), Some((button, false)));
         button
     }
 
     #[test]
-    fn the_fingers_on_the_mouse_decide_the_button() {
-        assert_eq!(click(true, &[LEFT]), Left);
-        assert_eq!(click(true, &[LEFT, RIGHT]), Left);
-        assert_eq!(click(true, &[RIGHT]), Right);
-        assert_eq!(click(true, &[LEFT, CENTRE, RIGHT]), Middle);
-        assert_eq!(click(false, &[LEFT, CENTRE, RIGHT]), Left, "turned off");
-        assert_eq!(click(true, &[(0.0, -12.0, 6.3)]), Left, "the driver's middle button");
-        assert_eq!(click(true, &[]), Left);
+    fn three_fingers_are_middle_and_the_mouse_knows_right_clicks() {
+        for resting in [&[LEFT][..], &[LEFT, RIGHT], &[(0.0, -12.0, 6.3)], &[]] {
+            assert_eq!(click(true, false, resting), Left);
+        }
+        assert_eq!(click(true, true, &[RIGHT]), Right);
+        assert_eq!(click(true, true, &[(-15.7, -25.3, 4.8), RIGHT]), Right, "the left finger still touching");
+        for right in [false, true] {
+            assert_eq!(click(true, right, &[LEFT, CENTRE, RIGHT]), Middle);
+        }
+        assert_eq!(click(false, false, &[LEFT, CENTRE, RIGHT]), Left, "turned off");
     }
 
     #[test]
     fn thumb_palm_and_leaving_fingers_do_not_count() {
-        let (thumb, palm, leaving) = ((-23.9, 5.8, 7.8), (10.0, 30.0, 9.0), (-12.4, -28.6, 0.0));
-        assert_eq!(click(true, &[RIGHT, thumb]), Right);
-        assert_eq!(click(true, &[RIGHT, leaving]), Right);
-        assert_eq!(click(true, &[LEFT, RIGHT, thumb, palm]), Left);
+        let (thumb, palm, leaving) = ((-23.9, 5.8, 7.8), (10.0, 30.0, 9.0), (5.0, -28.6, 0.0));
+        for extra in [thumb, palm, leaving] {
+            assert_eq!(click(true, false, &[LEFT, RIGHT, extra]), Left);
+        }
     }
 }

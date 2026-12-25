@@ -5,9 +5,6 @@
 pub type Time = u64;
 pub const MS: Time = 1_000;
 
-/// A finger right of this line is on the right side of the mouse, in mm from
-/// the centre. The kernel driver draws the line of its right button here too.
-const RIGHT_FROM_MM: f64 = 7.6;
 /// Fingers further out hold the mouse. Of 29 recorded scrolls that began out
 /// here none was a real one; of 274 further in, 125 went on for over 8 mm.
 const EDGE_MM: f64 = 21.0;
@@ -32,10 +29,6 @@ pub struct Finger {
 }
 
 impl Finger {
-    pub fn on_the_right(&self) -> bool {
-        self.x > RIGHT_FROM_MM
-    }
-
     pub fn at_the_edge(&self) -> bool {
         self.x.abs() >= EDGE_MM
     }
@@ -47,9 +40,11 @@ pub struct Report {
     pub time: Time,
     /// Movement of the mouse, in its own counts.
     pub moved: (i32, i32),
-    /// The mouse has a single switch. The driver calls it left, middle or right
-    /// by a rule of its own, which is ignored here.
+    /// The mouse has a single switch.
     pub clicked: bool,
+    /// Mouse and driver take the click for a right click. They know how firmly
+    /// each finger lies there, which is not passed on otherwise.
+    pub right: bool,
     pub fingers: Vec<Finger>,
 }
 
@@ -123,6 +118,7 @@ impl Reader {
                     time: e.time,
                     moved: std::mem::take(&mut self.moved),
                     clicked: self.buttons != 0,
+                    right: self.buttons & (1 << (BTN_RIGHT - BTN_LEFT)) != 0,
                     fingers: self.slots.iter().filter(|s| s[0] >= 0).map(|&[id, x, y, length]| Finger {
                         id,
                         x: f64::from(x) / X_PER_MM,
@@ -151,10 +147,13 @@ mod tests {
             assert_eq!(feed(kind, code, value), None);
         }
         let report = feed(0, 0, 0).unwrap();
-        assert_eq!((report.time, report.moved, report.clicked, report.fingers.len()), (7, (5, -3), true, 1));
+        assert_eq!((report.time, report.moved, report.clicked, report.right, report.fingers.len()), (7, (5, -3), true, false, 1));
         let f = report.fingers[0];
         assert!((f.x + 7.91).abs() < 0.01 && (f.y + 17.71).abs() < 0.01 && f.length == 8.08, "{f:?}");
         feed(1, 0x112, 0);
+        feed(1, 0x111, 1);
+        assert!(feed(0, 0, 0).is_some_and(|r| r.clicked && r.right));
+        feed(1, 0x111, 0);
         feed(3, 57, -1);
         assert_eq!(feed(0, 0, 0).unwrap(), Report { time: 7, ..Report::default() });
     }

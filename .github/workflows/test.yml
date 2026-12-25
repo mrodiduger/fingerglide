@@ -25,7 +25,7 @@ jobs:
     container: ${{ matrix.image }}
     steps:
       - run: ${{ matrix.prepare }}
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - run: cargo --version && cargo test --locked && cargo build --release --locked
 
   # There is no mouse, so it can only wait for one.
@@ -33,7 +33,7 @@ jobs:
     name: install and uninstall on Ubuntu 24.04
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - name: Build with Ubuntu's own Rust
         run: |
           sudo apt-get update && sudo apt-get install -y cargo acl

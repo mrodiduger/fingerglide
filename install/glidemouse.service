@@ -1,0 +1,13 @@
+[Unit]
+Description=Touchpad-style scrolling and clicks for the Magic Mouse
+PartOf=graphical-session.target
+After=graphical-session.target
+
+[Service]
+ExecStart=%h/.local/bin/glidemouse run
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=graphical-session.target

@@ -4,6 +4,7 @@
 //!                   \-> gesture -> pad -------> virtual touchpad
 //!                           \-> switcher ---> virtual keyboard
 
+mod account;
 mod click;
 mod device;
 mod gesture;
@@ -19,7 +20,7 @@ use pipeline::{simulate, Action, Config, Pipeline};
 use hand::{Event, Reader, Report, Time, MS};
 use pad::Out;
 use std::fs::{File, OpenOptions};
-use std::io::{self, BufWriter, Write};
+use std::io::{self, BufWriter, Read, Seek, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 use std::process::ExitCode;
@@ -134,7 +135,7 @@ fn now() -> Time {
 
 fn explain(path: &Path, e: &io::Error) -> String {
     if e.kind() == io::ErrorKind::PermissionDenied {
-        format!("No permission to read the mouse. Allow it until the mouse reconnects with:\n\n  sudo setfacl -m u:${{USER}}:r {}\n", path.display())
+        "No permission to read the mouse: only the account \"fingerglide\" has it. Install fingerglide, or start this command with sudo.".into()
     } else {
         format!("{}: {e}", path.display())
     }
@@ -199,16 +200,23 @@ fn gone(e: &io::Error) -> bool {
 
 /// Creates a file for a recording, readable by its owner only. It never
 /// replaces a file that is already there.
-fn new_recording(path: &str) -> Result<BufWriter<File>, String> {
-    let file = OpenOptions::new().write(true).create_new(true).mode(0o600).open(path);
-    file.map(BufWriter::new).map_err(|e| match e.kind() {
+fn new_recording(path: &str) -> Result<File, String> {
+    let file = OpenOptions::new().read(true).write(true).create_new(true).mode(0o600).open(path);
+    file.map_err(|e| match e.kind() {
         io::ErrorKind::AlreadyExists => format!("{path} already exists. Choose another name, or delete it first."),
         _ => format!("{path}: {e}"),
     })
 }
 
-fn run(args: &Args, practice: Option<&[Step]>) -> Result<(), String> {
-    let mut record = args.record.as_deref().map(new_recording).transpose()?;
+/// Creates the recording, if one is wanted, and then gives up root.
+fn prepare(record: Option<&str>) -> Result<Option<File>, String> {
+    let file = account::as_the_person(|| record.map(new_recording).transpose())?;
+    account::give_up_root()?;
+    Ok(file)
+}
+
+fn run(args: &Args, practice: Option<&[Step]>, record: Option<File>) -> Result<(), String> {
+    let mut record = record.map(BufWriter::new);
     for s in [libc::SIGINT, libc::SIGTERM, libc::SIGHUP] {
         // SAFETY: the handler only stores to an atomic. A signal always ends poll().
         unsafe { libc::signal(s, on_signal as extern "C" fn(libc::c_int) as libc::sighandler_t) };
@@ -240,7 +248,7 @@ fn work(args: &Args, practice: Option<&[Step]>, mouse: &mut Mouse, record: &mut 
         std::thread::sleep(Duration::from_millis(20));
     }
     mouse.grab().map_err(|e| match e.raw_os_error() {
-        Some(libc::EBUSY) => io::Error::other("Another program is using the mouse. If fingerglide runs in the background, stop it with:\n\n  systemctl --user stop fingerglide\n"),
+        Some(libc::EBUSY) => io::Error::other("Another program is using the mouse. If fingerglide runs in the background, stop it with:\n\n  sudo systemctl stop fingerglide\n"),
         _ => e,
     })?;
     println!("running{}", if args.verbose || practice.is_some() { ", Ctrl+C to stop" } else { "" });
@@ -378,10 +386,13 @@ fn parse_event(line: &str) -> Option<Event> {
     words.next().is_none().then_some(event)
 }
 
-fn replay(args: &Args, file: Option<&String>) -> Result<(), String> {
-    let path = file.ok_or("needs a FILE")?;
-    let text = std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?;
-    let (reports, meant) = parse_recording(&text)?;
+fn replay_file(args: &Args) -> Result<(), String> {
+    let path = args.file.as_ref().ok_or("replay needs a FILE")?;
+    replay(args, &std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?)
+}
+
+fn replay(args: &Args, text: &str) -> Result<(), String> {
+    let (reports, meant) = parse_recording(text)?;
     let t0 = reports.first().map_or(0, |r| r.time);
     let (mut frames, mut total, mut scrolls, mut clicks) = (0, (0.0, 0.0), 0, Vec::new());
     simulate(&reports, &args.cfg, |t, a| {
@@ -408,19 +419,24 @@ fn replay(args: &Args, file: Option<&String>) -> Result<(), String> {
     Ok(())
 }
 
-fn practice(mut args: Args) -> Result<(), String> {
-    let file = args.file.take().ok_or("practice needs a FILE")?;
-    args.record = Some(file.clone());
+fn practice(args: &Args) -> Result<(), String> {
+    let path = args.file.as_ref().ok_or("practice needs a FILE")?;
+    let failed = |e: io::Error| format!("{path}: {e}");
+    let mut file = prepare(Some(path))?.ok_or("practice needs a FILE")?;
+    let steps: &[Step] = if args.swipes { &SWIPES } else { &CLICKS };
+    run(args, Some(steps), Some(file.try_clone().map_err(failed)?))?;
     if args.swipes {
-        run(&args, Some(&SWIPES))?;
-        println!("saved in {file}");
+        println!("saved in {path}");
         return Ok(());
     }
-    run(&args, Some(&CLICKS))?;
-    replay(&args, Some(&file))
+    // Through the open file: this account may not be able to open it again.
+    let mut text = String::new();
+    file.rewind().and_then(|_| file.read_to_string(&mut text)).map_err(failed)?;
+    replay(args, &text)
 }
 
 fn check() -> Result<(), String> {
+    prepare(None)?;
     let mouse = open_mouse();
     let devices = virtual_devices()?;
     println!("virtual devices: created");
@@ -436,9 +452,12 @@ fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let rest = args.get(1..).unwrap_or(&[]);
     let result = match args.first().map(String::as_str) {
-        Some("run") => parse(rest).and_then(|a| run(&a, None)),
-        Some("practice") => parse(rest).and_then(practice),
-        Some("replay") => parse(rest).and_then(|a| replay(&a, a.file.as_ref())),
+        Some("run") => parse(rest).and_then(|a| {
+            let record = prepare(a.record.as_deref())?;
+            run(&a, None, record)
+        }),
+        Some("practice") => parse(rest).and_then(|a| practice(&a)),
+        Some("replay") => parse(rest).and_then(|a| replay_file(&a)),
         Some("check") => check(),
         _ => {
             println!("{HELP}");

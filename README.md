@@ -1,55 +1,128 @@
-# fingerglide (working title)
+# fingerglide
 
-Prototype. Turns finger movement on a Magic Mouse into real touchpad scrolling
-on Linux, using every step the mouse reports instead of the coarse wheel steps
-the kernel driver makes from them.
+**Make the Apple Magic Mouse feel right on Linux.**
 
-One moving finger scrolls. Fingers that merely rest are ignored. Pinch and
-swipes are not built yet.
+Out of the box, a Magic Mouse on Linux scrolls in coarse steps, and a click can
+turn into a middle click that closes your tab. fingerglide gives you smooth
+scrolling, clicks you can rely on, and a swipe to switch windows.
 
-## Try it
+It runs quietly in the background, starts when you log in, and picks your mouse
+up again whenever it reconnects.
 
-    cargo build --release
-    sudo setfacl -m u:${USER}:r /dev/input/eventN    # `run` prints the right line
-    ./target/release/fingerglide run --verbose
+## What you can do
 
-Ctrl+C stops it and the mouse is back to normal. Nothing is installed, and the
-read permission is gone as soon as the mouse reconnects.
+| On the mouse | What happens |
+|---|---|
+| Move **one finger** up, down or sideways | Smooth scrolling, like on a touchpad |
+| Click | Left click, even while another finger rests on the mouse |
+| Raise your left finger a little and click with the right one | Right click |
+| Click with **three fingers** | Middle click |
+| Swipe sideways with **two fingers** | Switch windows, like Alt+Tab. Swipe again right away to go further |
+| Hold the button and move a finger | Scroll while you select text |
 
-## Tuning
+## Will it work for me?
 
-| Option | Default | Change it when |
+You need:
+
+- a **Magic Mouse connected over Bluetooth**. It is made for the USB-C model;
+  older ones should be recognised, but nobody has tried them yet.
+- a Linux desktop with **systemd**, which most have. It was made and tested on
+  Ubuntu 26.04 with GNOME (Wayland) and Linux 7.0.
+- **Rust**, to build it: `sudo apt install cargo`, or see [rustup.rs](https://rustup.rs).
+
+fingerglide is young, and so far it has been tuned to one person's hand. If it
+misbehaves for you, that is worth [an issue](https://github.com/mrodiduger/fingerglide/issues).
+
+## Install
+
+```bash
+git clone https://github.com/mrodiduger/fingerglide.git
+cd fingerglide
+./install/install.sh
+```
+
+At the end, the installer shows you **one `sudo` command** to run yourself. It
+adds [a small rule](install/70-fingerglide.rules) that lets you, the person at
+the computer, read your own Magic Mouse. Nothing else needs root.
+
+That's it. Move a finger over your mouse!
+
+## Make it yours
+
+Try a setting in a terminal first. Only one program can use the mouse, so pause
+the background one meanwhile:
+
+```bash
+systemctl --user stop fingerglide
+fingerglide run --speed 0.9          # Ctrl+C to stop
+systemctl --user start fingerglide
+```
+
+| Setting | Normally | What it does |
 |---|---|---|
-| `--speed` | 0.7 | pages move too little (raise) or too far (lower) |
-| `--threshold` | 1.2 | it scrolls by accident (raise) or starts late (lower) |
-| `--motion-guard` | 0.02 | it scrolls while you move the mouse (raise) |
+| `--speed` | `0.7` | How far pages scroll. Higher is faster |
+| `--threshold` | `1.2` | How far a finger moves, in mm, before it scrolls. Raise it if pages scroll by accident |
+| `--swipe` | `windows` | `never` turns the window swipe off |
+| `--middle-click` | `on` | `never` turns middle clicks off |
 
-For a middle click, press left and right together: click with one finger on each
-side of the centre. The right finger has to press, not just rest there, and a
-click within 0.45 s of a left click stays a left click. A click with one finger is a left or right click, also in
-the centre: the kernel driver would make that a middle click, which closes
-browser tabs and pastes text when a finger just rests there.
-`--middle-click` offers other rules: `fresh` (one finger that has just touched
-down in the centre), `always` (the driver's rule) and `never`.
+To keep a setting, run `systemctl --user edit fingerglide` and enter:
 
-`run --record FILE` saves mouse movement, clicks and finger positions (never
-the keyboard). `replay FILE` then shows what other options would have done.
+```ini
+[Service]
+ExecStart=
+ExecStart=%h/.local/bin/fingerglide run --speed 0.9
+```
 
-## How it works
+Then run `systemctl --user restart fingerglide`.
 
-    mouse ─ evdev, grabbed ─┬─ movement, buttons ─────── virtual mouse
-                            └─ finger positions ─ engine ─ virtual touchpad
+## If something is wrong
 
-- `src/engine.rs` decides what is a scroll and paces the output. No I/O; tested.
-- `src/device.rs` reads the mouse and creates the virtual devices.
-- `src/main.rs` is the command line, the event loop and the replay.
+**Nothing happens.** See what fingerglide says:
 
-The output is shaped by libinput's touchpad rules (checked against 1.31.1): the
-first 1.5 mm of a scroll are swallowed, short still touches are taps, and sudden
-jumps are discarded.
+```bash
+systemctl --user status fingerglide
+```
 
-## Known limits
+- *"waiting for the mouse"*: the mouse is off, or not connected over Bluetooth.
+- *"No permission to read the mouse"*: run the `sudo` command from the
+  installation, then switch the mouse off and on.
+- *"Could not create a virtual device"*: restart the computer once, so that the
+  rule from the installation takes effect.
 
-- Stops when the mouse disconnects; start it again after reconnecting.
-- Do not run it together with another Magic Mouse tool.
-- Written for the USB-C model (004c:0323); older ones are recognised but untested.
+**I just want my normal mouse back.** Stop it with
+`systemctl --user stop fingerglide`. The mouse is back to normal at once.
+
+**My clicks are misunderstood.** Practise! fingerglide asks for 40 clicks and
+tells you how many it understood. Meanwhile, clicks do nothing else:
+
+```bash
+systemctl --user stop fingerglide
+fingerglide practice my-clicks.rec
+systemctl --user start fingerglide
+```
+
+A recording like this makes an issue much easier to solve. It contains mouse
+movement, clicks and finger positions, and never the keyboard.
+
+## Uninstall
+
+```bash
+sh ~/.local/share/fingerglide/uninstall.sh
+```
+
+This removes everything, including the rule.
+
+## Privacy
+
+fingerglide never connects to the internet, and it records nothing unless you
+ask it to with `practice` or `--record`.
+
+## Take part
+
+Reports from other hands, mice and desktops help most. If you want to change how
+it behaves, [how it works](docs/how-it-works.md) explains the few rules behind it
+and how to measure whether a change is an improvement.
+
+## Licence
+
+[MIT](LICENSE). Not affiliated with Apple. Magic Mouse is a trademark of Apple Inc.

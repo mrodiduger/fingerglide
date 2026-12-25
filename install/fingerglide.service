@@ -7,7 +7,19 @@ After=graphical-session.target
 ExecStart=%h/.local/bin/fingerglide run
 Restart=on-failure
 RestartSec=5
+# It needs the mouse and virtual devices, and nothing else: no network, no new
+# privileges, no unusual system calls.
 NoNewPrivileges=yes
+UMask=0077
+RestrictAddressFamilies=none
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+MemoryDenyWriteExecute=yes
+LockPersonality=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
 
 [Install]
 WantedBy=graphical-session.target

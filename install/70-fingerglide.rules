@@ -1,4 +1,5 @@
-# Lets the person sitting at this computer read their Magic Mouse and create
-# virtual input devices, which is all fingerglide needs to work without root.
+# For fingerglide. The person sitting at this computer, and so every program
+# they run, may read their Magic Mouse:
 SUBSYSTEM=="input", KERNEL=="event*", ATTRS{id/vendor}=="004c|05ac", ATTRS{id/product}=="0323|0269|030d", TAG+="uaccess"
+# and may create virtual input devices, that is, move the pointer, click and type:
 SUBSYSTEM=="misc", KERNEL=="uinput", TAG+="uaccess", OPTIONS+="static_node=uinput"

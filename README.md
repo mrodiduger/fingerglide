@@ -41,11 +41,21 @@ cd fingerglide
 ./install/install.sh
 ```
 
-At the end, the installer shows you **one `sudo` command** to run yourself. It
-adds [a small rule](install/70-fingerglide.rules) that lets you, the person at
-the computer, read your own Magic Mouse. Nothing else needs root.
+At the end, the installer shows you **one `sudo` command** to paste yourself. It
+adds [a small rule](install/70-fingerglide.rules) with two permissions. Nothing
+else needs root, and fingerglide never runs as root.
 
 That's it. Move a finger over your mouse!
+
+### What the rule allows
+
+- **Reading your Magic Mouse**, and no other device.
+- **Creating virtual input devices.** This is how fingerglide scrolls and clicks
+  for you. Linux cannot grant it to one program only, so *any* program you run
+  could then move the pointer, click or type in your name. Steam and other tools
+  ask for the same permission, so you may have granted it already.
+
+If you do not trust the programs you run with that, do not install the rule.
 
 ## Make it yours
 
@@ -110,12 +120,13 @@ movement, clicks and finger positions, and never the keyboard.
 sh ~/.local/share/fingerglide/uninstall.sh
 ```
 
-This removes everything, including the rule.
+This removes everything, and shows you the `sudo` command that removes the rule.
 
 ## Privacy
 
-fingerglide never connects to the internet, and it records nothing unless you
-ask it to with `practice` or `--record`.
+fingerglide has no network code, and its background service is not allowed to use
+the network at all. It records nothing unless you ask it to with `practice` or
+`--record`. Only you can read those files.
 
 ## Take part
 

@@ -18,8 +18,9 @@ use gesture::{Gesture, Why};
 use pipeline::{simulate, Action, Config, Pipeline};
 use hand::{Event, Reader, Report, Time, MS};
 use pad::Out;
-use std::fs::File;
+use std::fs::{File, OpenOptions};
 use std::io::{self, BufWriter, Write};
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -196,11 +197,18 @@ fn gone(e: &io::Error) -> bool {
     e.raw_os_error() == Some(libc::ENODEV)
 }
 
+/// Creates a file for a recording, readable by its owner only. It never
+/// replaces a file that is already there.
+fn new_recording(path: &str) -> Result<BufWriter<File>, String> {
+    let file = OpenOptions::new().write(true).create_new(true).mode(0o600).open(path);
+    file.map(BufWriter::new).map_err(|e| match e.kind() {
+        io::ErrorKind::AlreadyExists => format!("{path} already exists. Choose another name, or delete it first."),
+        _ => format!("{path}: {e}"),
+    })
+}
+
 fn run(args: &Args, practice: Option<&[Step]>) -> Result<(), String> {
-    let mut record = match &args.record {
-        Some(p) => Some(BufWriter::new(File::create(p).map_err(|e| format!("{p}: {e}"))?)),
-        None => None,
-    };
+    let mut record = args.record.as_deref().map(new_recording).transpose()?;
     for s in [libc::SIGINT, libc::SIGTERM, libc::SIGHUP] {
         // SAFETY: the handler only stores to an atomic. A signal always ends poll().
         unsafe { libc::signal(s, on_signal as extern "C" fn(libc::c_int) as libc::sighandler_t) };
@@ -339,20 +347,35 @@ fn reports(events: &[Event]) -> Vec<Report> {
 }
 
 /// The reports of a recording, and the buttons that were meant, if known.
-fn parse_recording(text: &str) -> Result<(Vec<Report>, Vec<String>), String> {
+/// Recordings may come from strangers: anything unexpected is refused, and
+/// nothing of the text itself is kept or printed.
+fn parse_recording(text: &str) -> Result<(Vec<Report>, Vec<Button>), String> {
     let (mut events, mut meant) = (Vec::new(), Vec::new());
     for (i, line) in text.lines().enumerate() {
         if let Some(buttons) = line.strip_prefix(MEANT) {
-            meant.extend(buttons.split_whitespace().map(String::from));
+            for name in buttons.split_whitespace() {
+                let button = [Button::Left, Button::Middle, Button::Right].into_iter().find(|b| format!("{b:?}") == name);
+                meant.push(button.ok_or(format!("line {}: not a recording", i + 1))?);
+            }
         }
         if line.starts_with('#') {
             continue;
         }
-        let v: Vec<i64> = line.split_whitespace().filter_map(|w| w.parse().ok()).collect();
-        let [time, kind, code, value] = v[..] else { return Err(format!("line {}: not a recording", i + 1)) };
-        events.push(Event { time: time as u64, kind: kind as u16, code: code as u16, value: value as i32 });
+        events.push(parse_event(line).ok_or(format!("line {}: not a recording", i + 1))?);
     }
     Ok((reports(&events), meant))
+}
+
+fn parse_event(line: &str) -> Option<Event> {
+    let mut words = line.split_whitespace();
+    let event = Event {
+        // Far beyond any real clock, and far from overflowing.
+        time: words.next()?.parse().ok().filter(|t| *t < 1 << 53)?,
+        kind: words.next()?.parse().ok()?,
+        code: words.next()?.parse().ok()?,
+        value: words.next()?.parse().ok()?,
+    };
+    words.next().is_none().then_some(event)
 }
 
 fn replay(args: &Args, file: Option<&String>) -> Result<(), String> {
@@ -371,18 +394,15 @@ fn replay(args: &Args, file: Option<&String>) -> Result<(), String> {
                 frames += 1;
                 total = (total.0 + dx.abs(), total.1 + dy.abs());
             }
-            Action::Button(b, true) => clicks.push(format!("{b:?}")),
+            Action::Button(b, true) => clicks.push(b),
             _ => {}
         }
     });
     println!("{} clicks, {scrolls} scrolls, {frames} movements, {:.0} mm sideways, {:.0} mm up and down", clicks.len(), total.0, total.1);
     if !meant.is_empty() {
-        let mut kinds = meant.clone();
-        kinds.sort();
-        kinds.dedup();
-        for kind in kinds {
-            let got: Vec<&String> = clicks.iter().zip(&meant).filter(|(_, m)| **m == kind).map(|(c, _)| c).collect();
-            println!("{kind} clicks: {} of {} understood", got.iter().filter(|c| ***c == kind).count(), got.len());
+        for kind in [Button::Left, Button::Middle, Button::Right] {
+            let got: Vec<Button> = clicks.iter().zip(&meant).filter(|(_, m)| **m == kind).map(|(c, _)| *c).collect();
+            println!("{kind:?} clicks: {} of {} understood", got.iter().filter(|c| **c == kind).count(), got.len());
         }
     }
     Ok(())
@@ -441,9 +461,34 @@ mod tests {
     #[test]
     fn recordings_keep_what_was_meant() {
         let (reports, meant) = parse_recording("# meant Left Middle\n5 1 272 1\n5 0 0 0\n9 1 272 0\n9 0 0 0\n").unwrap();
-        assert_eq!(meant, ["Left", "Middle"]);
+        assert_eq!(meant, [Button::Left, Button::Middle]);
         assert_eq!(reports.iter().map(|r| (r.time, r.clicked)).collect::<Vec<_>>(), [(5, true), (9, false)]);
-        assert!(parse_recording("hello").is_err() && parse_recording("1 2 3").is_err());
+    }
+
+    #[test]
+    fn refuses_what_is_not_a_recording() {
+        for bad in ["hello", "1 2 3", "1 2 3 4 5", "-1 0 0 0", "9223372036854775807 0 0 0", "1 70000 0 0", "1 3 53 2147483648", "# meant \u{1b}[31mLeft"] {
+            let error = parse_recording(bad).expect_err(bad);
+            assert_eq!(error, "line 1: not a recording", "and does not repeat it");
+        }
+        // The largest values that are accepted do not overflow anything.
+        let last = (1u64 << 53) - 1;
+        let text = format!("1 2 0 {0}\n1 2 0 {0}\n1 3 57 1\n1 0 0 0\n{last} 3 53 {0}\n{last} 1 272 1\n{last} 0 0 0\n", i32::MAX);
+        let (reports, _) = parse_recording(&text).unwrap();
+        simulate(&reports, &Config::default(), |_, _| {});
+    }
+
+    #[test]
+    fn recordings_are_private_and_replace_nothing() {
+        use std::os::unix::fs::PermissionsExt;
+        let path = std::env::temp_dir().join(format!("fingerglide-test-{}.rec", std::process::id()));
+        let path = path.to_str().unwrap();
+        new_recording(path).unwrap();
+        let mode = std::fs::metadata(path).unwrap().permissions().mode();
+        let again = new_recording(path);
+        std::fs::remove_file(path).unwrap();
+        assert_eq!(mode & 0o777, 0o600);
+        assert!(again.is_err_and(|e| e.contains("already exists")));
     }
 
     #[test]

@@ -107,8 +107,8 @@ impl Reader {
             (EV_ABS, ABS_MT_POSITION_X) => self.slots[self.slot][1] = e.value,
             (EV_ABS, ABS_MT_POSITION_Y) => self.slots[self.slot][2] = e.value,
             (EV_ABS, ABS_MT_TOUCH_MAJOR) => self.slots[self.slot][3] = e.value,
-            (EV_REL, REL_X) => self.moved.0 += e.value,
-            (EV_REL, REL_Y) => self.moved.1 += e.value,
+            (EV_REL, REL_X) => self.moved.0 = self.moved.0.saturating_add(e.value),
+            (EV_REL, REL_Y) => self.moved.1 = self.moved.1.saturating_add(e.value),
             (EV_KEY, BTN_LEFT | BTN_RIGHT | BTN_MIDDLE) => {
                 let bit = 1 << (e.code - BTN_LEFT);
                 self.buttons = if e.value == 0 { self.buttons & !bit } else { self.buttons | bit };
